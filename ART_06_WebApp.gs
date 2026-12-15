@@ -12,7 +12,29 @@ function apiObtenerTableroART() {
   const ss = SpreadsheetApp.openById("1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184");
   const sheet = ss.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
   const cols = obtenerMapaColumnas(sheet);
-  const values = sheet.getDataRange().getValues();
+  let values = sheet.getDataRange().getValues();
+
+  // Detectar si hay registros nuevos (sin estado o PENDIENTE y sin detalle AL) para auditar y consultar ART
+  let hayNuevos = false;
+  for (let r = 1; r < values.length; r++) {
+    const cuilRow = String(values[r][cols.cuil] || "").replace(/\D/g, "");
+    const estRow = String(values[r][cols.estado] || "").trim().toUpperCase();
+    const detRow = String(values[r][cols.detalles] || "").trim();
+    if (cuilRow && (!estRow || (estRow === "PENDIENTE" && !detRow))) {
+      hayNuevos = true;
+      break;
+    }
+  }
+
+  if (typeof ejecutarSaneamientoYAuditoria === "function") {
+    try { ejecutarSaneamientoYAuditoria(); } catch (e) {}
+  }
+  if (hayNuevos && typeof actualizarSiniestrosContinuos === "function") {
+    try { actualizarSiniestrosContinuos(); } catch (e) { Logger.log("Sync auto WebApp: " + e.message); }
+    values = sheet.getDataRange().getValues();
+  } else {
+    values = sheet.getDataRange().getValues();
+  }
   const hoy = new Date();
   const tz = "America/Argentina/Buenos_Aires";
 
