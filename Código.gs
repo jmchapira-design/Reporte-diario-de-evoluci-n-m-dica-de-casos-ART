@@ -379,7 +379,7 @@ function actualizarSiniestrosContinuos() {
     }
 
     // Filtrar solo casos en CONTINUA o filas nuevas sin estado
-    if (estadoActual.includes('CONTINUA') || estadoActual === '') {
+    if (estadoActual.includes('CONTINUA') || estadoActual === 'PENDIENTE' || estadoActual === '') {
       const resultado = consultarSiniestroPorCUIL(cuil, cookies);
       if (resultado) {
         // AJ (36): Fecha resolución
