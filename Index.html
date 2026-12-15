@@ -252,6 +252,11 @@
       document.getElementById("kVencidos").textContent = r.vencidos || 0;
       document.getElementById("kAlta").textContent = r.alta || 0;
       document.getElementById("kRechazo").textContent = r.rechazo || 0;
+      if (res.syncAviso) {
+        const st = document.getElementById("lblStatus");
+        st.textContent = res.syncAviso;
+        st.style.color = res.syncOk === false ? "#991b1b" : "#166534";
+      }
       renderTabla();
     }
 
