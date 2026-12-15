@@ -13,14 +13,22 @@ function enviarReporteEvolucionART() {
     return;
   }
 
-  const ss = SpreadsheetApp.openById("1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184");
-  const sheet = ss.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
-  const cols = obtenerMapaColumnas(sheet);
-  const values = sheet.getDataRange().getValues();
+  if (typeof actualizarSiniestrosContinuos === "function") {
+    try {
+      actualizarSiniestrosContinuos();
+    } catch (e) {
+      Logger.log("Aviso sync ART previo al reporte: " + e.message);
+    }
+  }
 
   if (typeof ejecutarSaneamientoYAuditoria === "function") {
     ejecutarSaneamientoYAuditoria();
   }
+
+  const ss = SpreadsheetApp.openById("1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184");
+  const sheet = ss.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
+  const cols = obtenerMapaColumnas(sheet);
+  const values = sheet.getDataRange().getValues();
 
   const props = PropertiesService.getScriptProperties();
   const prevRaw = props.getProperty(REPORTE_CONFIG.PROP_SNAPSHOT);
