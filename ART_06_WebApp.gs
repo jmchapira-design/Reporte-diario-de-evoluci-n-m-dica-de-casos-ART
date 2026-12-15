@@ -107,17 +107,22 @@ function apiObtenerTableroART() {
 }
 
 function apiActualizarYRefrescarART() {
+  let syncInfo = { ok: true, mensaje: "Actualizado desde Google Sheets." };
   if (typeof actualizarSiniestrosContinuos === "function") {
     try {
-      actualizarSiniestrosContinuos();
+      const r = actualizarSiniestrosContinuos();
+      if (r && r.mensaje) syncInfo = r;
     } catch (e) {
-      Logger.log("Aviso sync ART desde WebApp: " + e.message);
+      syncInfo = { ok: false, mensaje: "Aviso sync ART: " + e.message };
     }
   }
   if (typeof ejecutarSaneamientoYAuditoria === "function") {
     ejecutarSaneamientoYAuditoria();
   }
-  return apiObtenerTableroART();
+  const tablero = apiObtenerTableroART();
+  tablero.syncAviso = syncInfo.mensaje;
+  tablero.syncOk = syncInfo.ok;
+  return tablero;
 }
 
 function apiEnviarReporteAhora() {
