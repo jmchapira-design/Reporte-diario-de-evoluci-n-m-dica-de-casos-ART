@@ -1,5 +1,5 @@
 /**
- * ART_06_WebApp.gs — Backend de la Web App de consulta y seguimiento ART
+ * ART_06_WebApp.gs — Backend de la Web App de consulta, seguimiento y auditoría de nómina ART
  */
 function doGet() {
   return HtmlService.createHtmlOutputFromFile("Index")
@@ -9,7 +9,7 @@ function doGet() {
 }
 
 function apiObtenerTableroART() {
-  const ss = SpreadsheetApp.openById("1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184");
+  const ss = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
   const sheet = ss.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
   const cols = obtenerMapaColumnas(sheet);
   let values = sheet.getDataRange().getValues();
@@ -130,5 +130,179 @@ function apiEnviarReporteAhora() {
   return {
     ok: true,
     mensaje: "Reporte enviado a " + REPORTE_CONFIG.DESTINATARIO
+  };
+}
+
+/**
+ * Cruza los siniestros "Sin Alta" exportados desde Provincia ART contra:
+ * 1) Nómina Dotación Pol. Pami II (filtrando Planta Permanente P. PERM. u otras modalidades)
+ * 2) Planilla Respuestas de formulario 3 (detectando casos no denunciados o cerrados erróneamente)
+ */
+function apiAuditarNominaSinAlta(registrosArt) {
+  if (!Array.isArray(registrosArt) || !registrosArt.length) {
+    throw new Error("No se recibieron registros del archivo de Provincia ART.");
+  }
+
+  const ssNomina = SpreadsheetApp.openById(ART_CONFIG.NOMINA_SPREADSHEET_ID);
+  const shNomina = ssNomina.getSheets()[0];
+  const nomValues = shNomina.getDataRange().getValues();
+
+  // Localizar fila de encabezados en Nómina (contiene LEGAJO y CUIL)
+  let headerIdx = -1;
+  for (let r = 0; r < Math.min(10, nomValues.length); r++) {
+    const rowStr = nomValues[r].map(c => String(c || "").trim().toUpperCase());
+    if (rowStr.includes("CUIL") && rowStr.includes("LEGAJO")) {
+      headerIdx = r;
+      break;
+    }
+  }
+  if (headerIdx === -1) {
+    throw new Error("No se encontraron los encabezados LEGAJO/CUIL en la Nómina.");
+  }
+
+  const nomHeaders = nomValues[headerIdx].map(c => String(c || "").trim().toUpperCase());
+  const idxLeg = nomHeaders.indexOf("LEGAJO");
+  const idxApe = nomHeaders.indexOf("APELLIDO");
+  const idxNom = nomHeaders.indexOf("NOMBRE");
+  const idxFunc = nomHeaders.indexOf("FUNCION");
+  const idxDep = nomHeaders.indexOf("DEPENDENCIA REAL");
+  const idxSContr = nomHeaders.indexOf("S. CONTR.");
+  const idxCuil = nomHeaders.indexOf("CUIL");
+
+  const mapaNomina = {};
+  let totalNomina = 0;
+  let totalPerm = 0;
+  for (let r = headerIdx + 1; r < nomValues.length; r++) {
+    const row = nomValues[r];
+    const cuil = String(row[idxCuil] || "").replace(/\D/g, "");
+    if (!cuil || cuil.length < 10) continue;
+    totalNomina++;
+    const sContr = String(row[idxSContr] || "").trim().toUpperCase();
+    if (sContr.includes("PERM")) totalPerm++;
+    mapaNomina[cuil] = {
+      legajo: String(row[idxLeg] || "").trim(),
+      nombre: (String(row[idxApe] || "").trim() + " " + String(row[idxNom] || "").trim()).trim(),
+      funcion: String(row[idxFunc] || "").trim(),
+      dependencia: String(row[idxDep] || "").trim(),
+      sContr: sContr || "-"
+    };
+  }
+
+  // Leer planilla de seguimiento ART
+  const ssArt = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
+  const shArt = ssArt.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
+  const cols = obtenerMapaColumnas(shArt);
+  const artValues = shArt.getDataRange().getValues();
+
+  const mapaPlanilla = {}; // cuil -> array de filas
+  for (let r = 1; r < artValues.length; r++) {
+    const row = artValues[r];
+    const cuil = String(row[cols.cuil] || "").replace(/\D/g, "");
+    if (!cuil) continue;
+    const estado = String(row[cols.estado] || "").trim().toUpperCase() || "PENDIENTE";
+    if (!mapaPlanilla[cuil]) mapaPlanilla[cuil] = [];
+    mapaPlanilla[cuil].push({
+      fila: r + 1,
+      estado: estado,
+      fechaDenuncia: formatearFechaCelda(row[cols.marcaTemporal]),
+      fechaResolucion: formatearFechaCelda(row[cols.fechaResolucion])
+    });
+  }
+
+  const vistos = {};
+  const hallazgos = [];
+  const cuilsActivosArtNomina = {};
+  let totalArt = 0;
+  let enNomina = 0;
+  let fueraDeNomina = 0;
+  let noDenunciados = 0;
+  let cerradosEnPlanilla = 0;
+  let ok = 0;
+
+  registrosArt.forEach(reg => {
+    const cuil = String(reg.cuil || "").replace(/\D/g, "");
+    const siniestro = String(reg.siniestro || "").trim();
+    if (!cuil) return;
+    const clave = siniestro || (cuil + "|" + (reg.fSiniestro || ""));
+    if (vistos[clave]) return;
+    vistos[clave] = true;
+    totalArt++;
+
+    const persona = mapaNomina[cuil];
+    if (!persona) {
+      fueraDeNomina++;
+      return;
+    }
+
+    enNomina++;
+    cuilsActivosArtNomina[cuil] = true;
+    const registrosSheet = mapaPlanilla[cuil] || [];
+    const tieneAbierto = registrosSheet.some(x => x.estado === "CONTINUA" || x.estado === "PENDIENTE");
+
+    let categoria = "OK";
+    let filasStr = registrosSheet.map(x => "Fila " + x.fila + " (" + x.estado + ")").join(", ") || "Sin registro";
+
+    if (!registrosSheet.length) {
+      categoria = "NO_DENUNCIADO";
+      noDenunciados++;
+    } else if (!tieneAbierto) {
+      categoria = "CERRADO_EN_PLANILLA";
+      cerradosEnPlanilla++;
+    } else {
+      ok++;
+    }
+
+    hallazgos.push({
+      categoria: categoria,
+      siniestro: siniestro || "-",
+      cuil: cuil,
+      legajo: persona.legajo,
+      nombre: reg.apellidoNombre || persona.nombre,
+      sContr: persona.sContr,
+      dependencia: persona.dependencia,
+      fSiniestro: reg.fSiniestro || "-",
+      estadoArt: reg.estado || "Activo",
+      estadoPlanilla: filasStr
+    });
+  });
+
+  // Detectar casos CONTINUA en planilla que ya no están en Sin Alta (posibles altas recientes)
+  const posiblesAltas = [];
+  Object.keys(mapaPlanilla).forEach(cuil => {
+    if (!mapaNomina[cuil] || cuilsActivosArtNomina[cuil]) return;
+    mapaPlanilla[cuil].forEach(x => {
+      if (x.estado === "CONTINUA") {
+        posiblesAltas.push({
+          fila: x.fila,
+          cuil: cuil,
+          nombre: mapaNomina[cuil].nombre,
+          legajo: mapaNomina[cuil].legajo,
+          dependencia: mapaNomina[cuil].dependencia
+        });
+      }
+    });
+  });
+
+  // Ordenar: NO_DENUNCIADO primero, luego CERRADO_EN_PLANILLA, luego OK
+  const orden = { NO_DENUNCIADO: 0, CERRADO_EN_PLANILLA: 1, OK: 2 };
+  hallazgos.sort((a, b) => orden[a.categoria] - orden[b.categoria]);
+
+  const tz = "America/Argentina/Buenos_Aires";
+  return {
+    ok: true,
+    fechaAuditoria: Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm"),
+    resumen: {
+      totalNomina: totalNomina,
+      totalPerm: totalPerm,
+      totalArt: totalArt,
+      enNomina: enNomina,
+      fueraDeNomina: fueraDeNomina,
+      noDenunciados: noDenunciados,
+      cerradosEnPlanilla: cerradosEnPlanilla,
+      ok: ok,
+      posiblesAltas: posiblesAltas.length
+    },
+    hallazgos: hallazgos,
+    posiblesAltas: posiblesAltas
   };
 }
