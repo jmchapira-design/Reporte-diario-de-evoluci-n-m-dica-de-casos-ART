@@ -25,7 +25,7 @@ function ejecutarSaneamientoYAuditoria() {
     }
 
     const alText = String(row[cols.detalles] || "").trim();
-    if (alText && (!String(row[cols.fechaResolucion] || "").trim() || !akClean)) {
+    if (alText && (!String(row[cols.fechaResolucion] || "").trim() || !akClean || akClean === "PENDIENTE")) {
       const mapaAL = parsearDetallesProvincia(alText);
       const res = inferirEstadoConsistente(mapaAL);
       sheet.getRange(fila, cols.fechaResolucion + 1).setValue(res.fechaResolucion);
