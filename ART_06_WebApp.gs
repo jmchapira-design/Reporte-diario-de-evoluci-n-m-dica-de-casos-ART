@@ -170,12 +170,10 @@ function leerMapaNominaYPlanilla_() {
   const idxDep = nomHeaders.indexOf("DEPENDENCIA REAL");
   const idxSContr = nomHeaders.indexOf("S. CONTR.");
   const idxCuil = nomHeaders.indexOf("CUIL");
-  const idxDisp = nomHeaders.indexOf("DISPENSA");
 
   const mapaNomina = {};
   let totalNomina = 0;
   let totalPerm = 0;
-  const dispensaArt = [];
 
   for (let r = headerIdx + 1; r < nomValues.length; r++) {
     const row = nomValues[r];
@@ -184,19 +182,13 @@ function leerMapaNominaYPlanilla_() {
     totalNomina++;
     const sContr = String(row[idxSContr] || "").trim().toUpperCase();
     if (sContr.includes("PERM")) totalPerm++;
-    const dispensa = idxDisp >= 0 ? String(row[idxDisp] || "").trim().toUpperCase() : "";
-    const persona = {
+    mapaNomina[cuil] = {
       legajo: String(row[idxLeg] || "").trim(),
       nombre: (String(row[idxApe] || "").trim() + " " + String(row[idxNom] || "").trim()).trim(),
       funcion: String(row[idxFunc] || "").trim(),
       dependencia: String(row[idxDep] || "").trim(),
-      sContr: sContr || "-",
-      dispensa: dispensa
+      sContr: sContr || "-"
     };
-    mapaNomina[cuil] = persona;
-    if (dispensa.includes("ART")) {
-      dispensaArt.push({ cuil: cuil, persona: persona });
-    }
   }
 
   const ssArt = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
@@ -221,11 +213,11 @@ function leerMapaNominaYPlanilla_() {
     });
   }
 
-  return { ssArt, mapaNomina, totalNomina, totalPerm, dispensaArt, mapaPlanilla };
+  return { ssArt, mapaNomina, totalNomina, totalPerm, mapaPlanilla };
 }
 
 function ejecutarCruceAuditoria_(ctx, registrosArt, fuente) {
-  const { mapaNomina, totalNomina, totalPerm, dispensaArt, mapaPlanilla } = ctx;
+  const { mapaNomina, totalNomina, totalPerm, mapaPlanilla } = ctx;
   const vistos = {};
   const hallazgos = [];
   const cuilsActivosArtNomina = {};
@@ -283,24 +275,6 @@ function ejecutarCruceAuditoria_(ctx, registrosArt, fuente) {
     });
   });
 
-  // Cruce directo en vivo Nómina (Dispensa = ART) vs Planilla
-  const dispensaSinDenuncia = [];
-  dispensaArt.forEach(item => {
-    const regs = mapaPlanilla[item.cuil] || [];
-    const abierto = regs.some(x => x.estado === "CONTINUA" || x.estado === "PENDIENTE");
-    if (!abierto) {
-      dispensaSinDenuncia.push({
-        cuil: item.cuil,
-        legajo: item.persona.legajo,
-        nombre: item.persona.nombre,
-        dependencia: item.persona.dependencia,
-        sContr: item.persona.sContr,
-        dispensa: item.persona.dispensa,
-        estadoPlanilla: regs.map(x => "Fila " + x.fila + " (" + x.estado + ")").join(", ") || "Sin registro"
-      });
-    }
-  });
-
   // Detectar casos CONTINUA en planilla que ya no están en Sin Alta (solo si hay registros ART cargados)
   const posiblesAltas = [];
   if (totalArt > 0) {
@@ -337,13 +311,10 @@ function ejecutarCruceAuditoria_(ctx, registrosArt, fuente) {
       noDenunciados: noDenunciados,
       cerradosEnPlanilla: cerradosEnPlanilla,
       ok: ok,
-      posiblesAltas: posiblesAltas.length,
-      dispensaArtTotal: dispensaArt.length,
-      dispensaSinDenuncia: dispensaSinDenuncia.length
+      posiblesAltas: posiblesAltas.length
     },
     hallazgos: hallazgos,
-    posiblesAltas: posiblesAltas,
-    dispensaSinDenuncia: dispensaSinDenuncia
+    posiblesAltas: posiblesAltas
   };
 }
 
@@ -389,7 +360,6 @@ function apiAuditarNominaSinAlta(registrosArt) {
   const tz = "America/Argentina/Buenos_Aires";
   const ahora = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm");
 
-  // Persistir snapshot en la pestaña puente para futuras auditorías en 1 clic
   if (shVivo.getLastRow() > 1) {
     shVivo.getRange(2, 1, shVivo.getLastRow() - 1, 6).clearContent();
   }
