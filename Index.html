@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Seguimiento ART — PAMI II</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --primary: #0b5394;
+      --primary-dark: #073763;
+      --teal: #0d9488;
+      --warn-bg: #fef3c7;
+      --warn-ink: #92400e;
+      --danger-bg: #fee2e2;
+      --danger-ink: #991b1b;
+      --ok-bg: #dcfce7;
+      --ok-ink: #166534;
+      --info-bg: #dbeafe;
+      --info-ink: #1e40af;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--ink); padding: 20px; }
+    .wrap { max-width: 1280px; margin: 0 auto; }
+    .topbar {
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+      padding: 18px 22px; display: flex; flex-wrap: wrap; gap: 14px;
+      align-items: center; justify-content: space-between; margin-bottom: 16px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.04);
+    }
+    .title h1 { margin: 0; font-size: 20px; color: var(--primary); }
+    .title p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      border: none; border-radius: 9px; padding: 9px 14px; font-size: 13px; font-weight: 600;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-teal { background: var(--teal); color: #fff; }
+    .btn-ghost { background: #eef2f6; color: var(--ink); }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 14px 16px; cursor: pointer; transition: border-color .15s, transform .1s;
+    }
+    .kpi:hover { border-color: var(--primary); transform: translateY(-1px); }
+    .kpi.active { border: 2px solid var(--primary); }
+    .kpi .lbl { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+
+    .toolbar {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 10px;
+      align-items: center; justify-content: space-between; margin-bottom: 14px;
+    }
+    .search {
+      flex: 1; min-width: 240px; padding: 9px 12px; border: 1px solid var(--line);
+      border-radius: 8px; font-size: 13.5px;
+    }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      border: 1px solid var(--line); background: #fff; color: var(--ink);
+      border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+    .table-card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+      overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.04);
+    }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { background: #f8fafc; color: var(--primary); font-weight: 700; white-space: nowrap; }
+    tr.row-alert { background: #fef2f2; }
+    tr:hover { background: #f8fafc; }
+
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .b-CONTINUA { background: var(--info-bg); color: var(--info-ink); }
+    .b-PENDIENTE { background: var(--warn-bg); color: var(--warn-ink); }
+    .b-ALTA { background: var(--ok-bg); color: var(--ok-ink); }
+    .b-RECHAZO { background: var(--danger-bg); color: var(--danger-ink); }
+    .b-DUPLICADO { background: #e2e8f0; color: #475569; }
+    .alert-txt { display: block; font-size: 11px; color: var(--danger-ink); font-weight: 600; margin-top: 2px; }
+    .sub { font-size: 11.5px; color: var(--muted); }
+    .status-bar { font-size: 12px; color: var(--muted); margin: 8px 4px 0; }
+
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(15,23,42,.45);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: #fff; border-radius: 14px; max-width: 720px; width: 100%;
+      max-height: 88vh; overflow-y: auto; padding: 20px 24px;
+      box-shadow: 0 20px 45px rgba(0,0,0,.22);
+    }
+    .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+    .modal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px; }
+    .kv { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+    .kv .k { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; }
+    .kv .v { font-size: 13px; margin-top: 2px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="title">
+        <h1>Seguimiento de Casos ART — PAMI II</h1>
+        <p id="lblSync">Cargando datos en vivo desde Google Sheets...</p>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnSync" onclick="actualizarTodo()">↻ Actualizar desde ART</button>
+        <button class="btn btn-teal" id="btnMail" onclick="enviarCorreo()">✉ Enviar reporte</button>
+        <a class="btn btn-ghost" id="lnkSheet" href="#" target="_blank" rel="noopener">Abrir Planilla ↗</a>
+      </div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi active" data-filter="ACTIVOS" onclick="setFiltro('ACTIVOS', this)">
+        <div class="lbl">Activos (CONTINUA + PEND.)</div><div class="val" id="kActivos">-</div>
+      </div>
+      <div class="kpi" data-filter="CONTINUA" onclick="setFiltro('CONTINUA', this)">
+        <div class="lbl">En seguimiento (CONTINUA)</div><div class="val" id="kContinua">-</div>
+      </div>
+      <div class="kpi" data-filter="PENDIENTE" onclick="setFiltro('PENDIENTE', this)">
+        <div class="lbl">Pendientes</div><div class="val" id="kPendiente">-</div>
+      </div>
+      <div class="kpi" data-filter="VENCIDOS" onclick="setFiltro('VENCIDOS', this)">
+        <div class="lbl">Alta probable vencida / próx.</div><div class="val" id="kVencidos" style="color:#991b1b;">-</div>
+      </div>
+      <div class="kpi" data-filter="ALTA" onclick="setFiltro('ALTA', this)">
+        <div class="lbl">Altas</div><div class="val" id="kAlta">-</div>
+      </div>
+      <div class="kpi" data-filter="RECHAZO" onclick="setFiltro('RECHAZO', this)">
+        <div class="lbl">Rechazos</div><div class="val" id="kRechazo">-</div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input class="search" id="txtBuscar" type="text" placeholder="Buscar por trabajador, CUIL, legajo, área o diagnóstico..." oninput="renderTabla()" />
+      <div class="pills">
+        <button class="pill active" data-filter="ACTIVOS" onclick="setFiltro('ACTIVOS', this)">Activos</button>
+        <button class="pill" data-filter="CONTINUA" onclick="setFiltro('CONTINUA', this)">CONTINUA</button>
+        <button class="pill" data-filter="PENDIENTE" onclick="setFiltro('PENDIENTE', this)">PENDIENTE</button>
+        <button class="pill" data-filter="ALTA" onclick="setFiltro('ALTA', this)">ALTA</button>
+        <button class="pill" data-filter="RECHAZO" onclick="setFiltro('RECHAZO', this)">RECHAZO</button>
+        <button class="pill" data-filter="TODOS" onclick="setFiltro('TODOS', this)">Todos</button>
+      </div>
+    </div>
+
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Fila</th>
+              <th>Trabajador</th>
+              <th>Diagnóstico</th>
+              <th>Baja Médica</th>
+              <th>Últ. Control</th>
+              <th>Próx. Consulta</th>
+              <th>Probable Alta</th>
+              <th>Resolución</th>
+              <th>Estado</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="tbodyCasos">
+            <tr><td colspan="10" style="text-align:center;padding:28px;color:#64748b;">Cargando casos...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="status-bar" id="lblStatus">Auto-actualización activa cada 5 minutos.</div>
+  </div>
+
+  <div class="modal-bg" id="modalBg" onclick="if(event.target===this)cerrarModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 id="mNombre" style="margin:0;font-size:18px;color:#0b5394;"></h2>
+          <div id="mSub" class="sub" style="margin-top:4px;"></div>
+        </div>
+        <button class="btn btn-ghost" onclick="cerrarModal()">Cerrar</button>
+      </div>
+      <div id="mBody" class="modal-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    let DATA = { casos: [], resumen: {} };
+    let FILTRO = "ACTIVOS";
+
+    function cargarDatos() {
+      google.script.run
+        .withSuccessHandler(onDatos)
+        .withFailureHandler(err => {
+          document.getElementById("lblSync").textContent = "Error al cargar: " + (err.message || err);
+        })
+        .apiObtenerTableroART();
+    }
+
+    function actualizarTodo() {
+      const btn = document.getElementById("btnSync");
+      btn.disabled = true;
+      btn.textContent = "Actualizando...";
+      google.script.run
+        .withSuccessHandler(res => {
+          btn.disabled = false;
+          btn.textContent = "↻ Actualizar desde ART";
+          onDatos(res);
+        })
+        .withFailureHandler(err => {
+          btn.disabled = false;
+          btn.textContent = "↻ Actualizar desde ART";
+          alert("Error al actualizar: " + (err.message || err));
+        })
+        .apiActualizarYRefrescarART();
+    }
+
+    function enviarCorreo() {
+      const btn = document.getElementById("btnMail");
+      btn.disabled = true;
+      google.script.run
+        .withSuccessHandler(res => {
+          btn.disabled = false;
+          document.getElementById("lblStatus").textContent = res.mensaje || "Reporte enviado.";
+        })
+        .withFailureHandler(err => {
+          btn.disabled = false;
+          alert("Error al enviar correo: " + (err.message || err));
+        })
+        .apiEnviarReporteAhora();
+    }
+
+    function onDatos(res) {
+      if (!res || !res.ok) return;
+      DATA = res;
+      const r = res.resumen;
+      document.getElementById("lblSync").textContent = "Última lectura: " + res.ultimaActualizacion + " · Total registros: " + r.total;
+      document.getElementById("lnkSheet").href = res.sheetUrl || "#";
+      document.getElementById("kActivos").textContent = (r.continua || 0) + (r.pendiente || 0);
+      document.getElementById("kContinua").textContent = r.continua || 0;
+      document.getElementById("kPendiente").textContent = r.pendiente || 0;
+      document.getElementById("kVencidos").textContent = r.vencidos || 0;
+      document.getElementById("kAlta").textContent = r.alta || 0;
+      document.getElementById("kRechazo").textContent = r.rechazo || 0;
+      renderTabla();
+    }
+
+    function setFiltro(f) {
+      FILTRO = f;
+      document.querySelectorAll("[data-filter]").forEach(el => {
+        el.classList.toggle("active", el.getAttribute("data-filter") === f);
+      });
+      renderTabla();
+    }
+
+    function renderTabla() {
+      const q = document.getElementById("txtBuscar").value.trim().toLowerCase();
+      const filtrados = (DATA.casos || []).filter(c => {
+        if (FILTRO === "ACTIVOS" && c.estado !== "CONTINUA" && c.estado !== "PENDIENTE") return false;
+        if (FILTRO === "VENCIDOS" && !c.alertaVencimiento) return false;
+        if (["CONTINUA", "PENDIENTE", "ALTA", "RECHAZO"].includes(FILTRO) && c.estado !== FILTRO) return false;
+        if (!q) return true;
+        return [c.nombre, c.cuil, c.legajo, c.area, c.diagnostico, c.prestador]
+          .some(v => String(v || "").toLowerCase().includes(q));
+      });
+
+      const tbody = document.getElementById("tbodyCasos");
+      if (!filtrados.length) {
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:24px;color:#64748b;">No hay casos que coincidan con el filtro.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtrados.map(c => `
+        <tr class="${c.alertaVencimiento ? 'row-alert' : ''}">
+          <td>${c.fila}</td>
+          <td>
+            <b>${esc(c.nombre)}</b>
+            <div class="sub">${esc(c.area)} · CUIL ${esc(c.cuil)}</div>
+          </td>
+          <td>${esc(c.diagnostico)}</td>
+          <td>${esc(c.bajaMedica)}</td>
+          <td>${esc(c.ultimoControl)}</td>
+          <td>${esc(c.proximaConsulta)}</td>
+          <td>
+            <b>${esc(c.probableAlta)}</b>
+            ${c.alertaVencimiento ? `<span class="alert-txt">${esc(c.alertaVencimiento)}</span>` : ""}
+          </td>
+          <td>${esc(c.fechaResolucion)}</td>
+          <td><span class="badge b-${esc(c.estado)}">${esc(c.estado)}</span></td>
+          <td><button class="btn btn-ghost" style="padding:5px 9px;font-size:12px;" onclick="verDetalle(${c.fila})">Ver</button></td>
+        </tr>
+      `).join("");
+    }
+
+    function verDetalle(fila) {
+      const c = (DATA.casos || []).find(x => x.fila === fila);
+      if (!c) return;
+      document.getElementById("mNombre").textContent = `${c.nombre} (Fila ${c.fila})`;
+      document.getElementById("mSub").textContent = `CUIL: ${c.cuil} · Legajo: ${c.legajo || "-"} · Área: ${c.area} · Email: ${c.email || "-"}`;
+
+      const pares = [
+        ["Estado", c.estado],
+        ["Fecha Denuncia", c.fechaDenuncia || "-"],
+        ["Resolución (AJ)", c.fechaResolucion || "-"],
+        ["Prestador", c.prestador || "-"]
+      ];
+      Object.keys(c.camposProvincia || {}).forEach(k => {
+        pares.push([k, c.camposProvincia[k]]);
+      });
+
+      document.getElementById("mBody").innerHTML = pares.map(([k, v]) => `
+        <div class="kv">
+          <div class="k">${esc(k)}</div>
+          <div class="v">${esc(v || "-")}</div>
+        </div>
+      `).join("");
+      document.getElementById("modalBg").classList.add("open");
+    }
+
+    function cerrarModal() {
+      document.getElementById("modalBg").classList.remove("open");
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    cargarDatos();
+    setInterval(cargarDatos, 300000);
+  </script>
+</body>
+</html>
