@@ -346,11 +346,9 @@ function actualizarSiniestrosContinuos() {
   const sheet = ss.getSheetByName(NOMBRE_HOJA);
   
   if (!sheet) {
-    // Si se ejecuta desde el menú, mostramos alerta
-    if (SpreadsheetApp.getActiveSpreadsheet()) {
-       SpreadsheetApp.getUi().alert(`Error: No se encontró la hoja '${NOMBRE_HOJA}'.`);
-    }
-    return;
+    const msg = `Error: No se encontró la hoja '${NOMBRE_HOJA}'.`;
+    try { if (SpreadsheetApp.getActiveSpreadsheet()) SpreadsheetApp.getUi().alert(msg); } catch (e) {}
+    return { ok: false, procesados: 0, mensaje: msg };
   }
 
   const data = sheet.getDataRange().getValues();
@@ -359,18 +357,16 @@ function actualizarSiniestrosContinuos() {
   const password = props.getProperty('ART_PASS');
 
   if (!usuario || !password) {
-    if (SpreadsheetApp.getActiveSpreadsheet()) {
-       SpreadsheetApp.getUi().alert('Por favor configurá las credenciales desde el menú ART.');
-    }
-    return;
+    const msg = "Sin credenciales ART_PASS guardadas en UserProperties (menú 🏥 ART Automatización → Configurar Credenciales ART).";
+    try { if (SpreadsheetApp.getActiveSpreadsheet()) SpreadsheetApp.getUi().alert(msg); } catch (e) {}
+    return { ok: false, procesados: 0, mensaje: msg };
   }
 
   const cookies = loginART(usuario, password);
   if (!cookies) {
-    if (SpreadsheetApp.getActiveSpreadsheet()) {
-       SpreadsheetApp.getUi().alert('Error al autenticar en el portal de Provincia ART.');
-    }
-    return;
+    const msg = "No se pudo autenticar en Provincia ART desde Apps Script (el portal web no expone /login REST o rechazó la sesión).";
+    try { if (SpreadsheetApp.getActiveSpreadsheet()) SpreadsheetApp.getUi().alert(msg); } catch (e) {}
+    return { ok: false, procesados: 0, mensaje: msg };
   }
 
   let procesados = 0;
@@ -420,10 +416,13 @@ function actualizarSiniestrosContinuos() {
     }
   }
 
-  // Toast de finalización (solo si se ejecutó manualmente con una interfaz activa)
-  if (SpreadsheetApp.getActiveSpreadsheet()) {
-      SpreadsheetApp.getActiveSpreadsheet().toast(`Sincronización finalizada. Casos actualizados: ${procesados}`, "Completado", 6);
-  }
+  const msgOk = `Sincronización finalizada. Casos actualizados: ${procesados}`;
+  try {
+    if (SpreadsheetApp.getActiveSpreadsheet()) {
+      SpreadsheetApp.getActiveSpreadsheet().toast(msgOk, "Completado", 6);
+    }
+  } catch (e) {}
+  return { ok: true, procesados: procesados, mensaje: msgOk };
 }
 
 // ============================================================
