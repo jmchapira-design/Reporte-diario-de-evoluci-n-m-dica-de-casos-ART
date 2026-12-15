@@ -52,6 +52,7 @@ function alEnviarFormulario(e) {
 
   procesarEnvioDenuncia(sheet, row, nombre, emailTrab, area);
   marcarTarjetaReloj(sheet, legajo, fecha, fecha, "Código 97 ART", row);
+  auditarYConsultarFila_(sheet, row);
 }
 
 // ============================================================
@@ -71,6 +72,11 @@ function onEditInstalable(e) {
   // Re-envío si se edita el correo (Col B = 2)
   if (col === 2) {
     procesarEnvioDenuncia(sheet, row, data[3], data[1], data[13]);
+  }
+
+  // Si se ingresa o modifica CUIL (Col E = 5) en una fila nueva o pendiente, auditar y consultar ART
+  if (col === 5) {
+    auditarYConsultarFila_(sheet, row);
   }
 
   // Columnas AJ (36) o AK (37)
@@ -526,4 +532,32 @@ function consultarSiniestroPorCUIL(cuil, cookies) {
 
 function test_Autorizacion() {
   Logger.log("Permisos verificados correctamente.");
+}
+
+function auditarYConsultarFila_(sheet, row) {
+  try {
+    if (typeof ejecutarSaneamientoYAuditoria === "function") {
+      ejecutarSaneamientoYAuditoria();
+    }
+    const cuil = String(sheet.getRange(row, 5).getValue() || '').replace(/\D/g, '');
+    const estadoActual = String(sheet.getRange(row, 37).getValue() || '').trim().toUpperCase();
+    if (!cuil || ['ALTA', 'RECHAZO', 'DUPLICADO'].includes(estadoActual)) return;
+
+    const props = PropertiesService.getUserProperties();
+    const usuario = props.getProperty('ART_USER') || "jmaguilera@pami.org.ar";
+    const password = props.getProperty('ART_PASS');
+    if (!usuario || !password) return;
+
+    const cookies = loginART(usuario, password);
+    if (!cookies) return;
+
+    const resultado = consultarSiniestroPorCUIL(cuil, cookies);
+    if (resultado) {
+      sheet.getRange(row, 36).setValue(resultado.fechaResolucion || "NO");
+      sheet.getRange(row, 37).setValue(resultado.estadoNormalizado);
+      sheet.getRange(row, 38).setValue(resultado.novedadesDetalladas);
+    }
+  } catch (err) {
+    Logger.log("Error en auditarYConsultarFila_ (fila " + row + "): " + err.message);
+  }
 }
