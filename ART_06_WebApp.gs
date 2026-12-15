@@ -1,5 +1,5 @@
 /**
- * ART_06_WebApp.gs — Backend de la Web App de consulta, seguimiento y auditoría de nómina ART
+ * ART_06_WebApp.gs — Backend de la Web App de consulta, seguimiento y auditoría en vivo ART
  */
 function doGet() {
   return HtmlService.createHtmlOutputFromFile("Index")
@@ -133,21 +133,23 @@ function apiEnviarReporteAhora() {
   };
 }
 
-/**
- * Cruza los siniestros "Sin Alta" exportados desde Provincia ART contra:
- * 1) Nómina Dotación Pol. Pami II (filtrando Planta Permanente P. PERM. u otras modalidades)
- * 2) Planilla Respuestas de formulario 3 (detectando casos no denunciados o cerrados erróneamente)
- */
-function apiAuditarNominaSinAlta(registrosArt) {
-  if (!Array.isArray(registrosArt) || !registrosArt.length) {
-    throw new Error("No se recibieron registros del archivo de Provincia ART.");
+function obtenerOCrearHojaArtVivo_(ssArt) {
+  const nombreHoja = ART_CONFIG.HOJA_ART_VIVO || "ART_Sin_Alta_Vivo";
+  let sh = ssArt.getSheetByName(nombreHoja);
+  if (!sh) {
+    sh = ssArt.insertSheet(nombreHoja);
+    sh.getRange(1, 1, 1, 6).setValues([[
+      "SINIESTRO", "APELLIDO Y NOMBRE", "C.U.I.L.", "F. SINIESTRO", "ESTADO", "ACTUALIZADO_EL"
+    ]]);
   }
+  return sh;
+}
 
+function leerMapaNominaYPlanilla_() {
   const ssNomina = SpreadsheetApp.openById(ART_CONFIG.NOMINA_SPREADSHEET_ID);
   const shNomina = ssNomina.getSheets()[0];
   const nomValues = shNomina.getDataRange().getValues();
 
-  // Localizar fila de encabezados en Nómina (contiene LEGAJO y CUIL)
   let headerIdx = -1;
   for (let r = 0; r < Math.min(10, nomValues.length); r++) {
     const rowStr = nomValues[r].map(c => String(c || "").trim().toUpperCase());
@@ -168,10 +170,13 @@ function apiAuditarNominaSinAlta(registrosArt) {
   const idxDep = nomHeaders.indexOf("DEPENDENCIA REAL");
   const idxSContr = nomHeaders.indexOf("S. CONTR.");
   const idxCuil = nomHeaders.indexOf("CUIL");
+  const idxDisp = nomHeaders.indexOf("DISPENSA");
 
   const mapaNomina = {};
   let totalNomina = 0;
   let totalPerm = 0;
+  const dispensaArt = [];
+
   for (let r = headerIdx + 1; r < nomValues.length; r++) {
     const row = nomValues[r];
     const cuil = String(row[idxCuil] || "").replace(/\D/g, "");
@@ -179,22 +184,27 @@ function apiAuditarNominaSinAlta(registrosArt) {
     totalNomina++;
     const sContr = String(row[idxSContr] || "").trim().toUpperCase();
     if (sContr.includes("PERM")) totalPerm++;
-    mapaNomina[cuil] = {
+    const dispensa = idxDisp >= 0 ? String(row[idxDisp] || "").trim().toUpperCase() : "";
+    const persona = {
       legajo: String(row[idxLeg] || "").trim(),
       nombre: (String(row[idxApe] || "").trim() + " " + String(row[idxNom] || "").trim()).trim(),
       funcion: String(row[idxFunc] || "").trim(),
       dependencia: String(row[idxDep] || "").trim(),
-      sContr: sContr || "-"
+      sContr: sContr || "-",
+      dispensa: dispensa
     };
+    mapaNomina[cuil] = persona;
+    if (dispensa.includes("ART")) {
+      dispensaArt.push({ cuil: cuil, persona: persona });
+    }
   }
 
-  // Leer planilla de seguimiento ART
   const ssArt = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
   const shArt = ssArt.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
   const cols = obtenerMapaColumnas(shArt);
   const artValues = shArt.getDataRange().getValues();
 
-  const mapaPlanilla = {}; // cuil -> array de filas
+  const mapaPlanilla = {};
   for (let r = 1; r < artValues.length; r++) {
     const row = artValues[r];
     const cuil = String(row[cols.cuil] || "").replace(/\D/g, "");
@@ -204,11 +214,18 @@ function apiAuditarNominaSinAlta(registrosArt) {
     mapaPlanilla[cuil].push({
       fila: r + 1,
       estado: estado,
+      legajo: String(row[cols.legajo] || "").trim(),
+      nombre: String(row[cols.nombre] || "").trim(),
       fechaDenuncia: formatearFechaCelda(row[cols.marcaTemporal]),
       fechaResolucion: formatearFechaCelda(row[cols.fechaResolucion])
     });
   }
 
+  return { ssArt, mapaNomina, totalNomina, totalPerm, dispensaArt, mapaPlanilla };
+}
+
+function ejecutarCruceAuditoria_(ctx, registrosArt, fuente) {
+  const { mapaNomina, totalNomina, totalPerm, dispensaArt, mapaPlanilla } = ctx;
   const vistos = {};
   const hallazgos = [];
   const cuilsActivosArtNomina = {};
@@ -219,7 +236,7 @@ function apiAuditarNominaSinAlta(registrosArt) {
   let cerradosEnPlanilla = 0;
   let ok = 0;
 
-  registrosArt.forEach(reg => {
+  (registrosArt || []).forEach(reg => {
     const cuil = String(reg.cuil || "").replace(/\D/g, "");
     const siniestro = String(reg.siniestro || "").trim();
     if (!cuil) return;
@@ -240,7 +257,7 @@ function apiAuditarNominaSinAlta(registrosArt) {
     const tieneAbierto = registrosSheet.some(x => x.estado === "CONTINUA" || x.estado === "PENDIENTE");
 
     let categoria = "OK";
-    let filasStr = registrosSheet.map(x => "Fila " + x.fila + " (" + x.estado + ")").join(", ") || "Sin registro";
+    const filasStr = registrosSheet.map(x => "Fila " + x.fila + " (" + x.estado + ")").join(", ") || "Sin registro";
 
     if (!registrosSheet.length) {
       categoria = "NO_DENUNCIADO";
@@ -266,30 +283,50 @@ function apiAuditarNominaSinAlta(registrosArt) {
     });
   });
 
-  // Detectar casos CONTINUA en planilla que ya no están en Sin Alta (posibles altas recientes)
-  const posiblesAltas = [];
-  Object.keys(mapaPlanilla).forEach(cuil => {
-    if (!mapaNomina[cuil] || cuilsActivosArtNomina[cuil]) return;
-    mapaPlanilla[cuil].forEach(x => {
-      if (x.estado === "CONTINUA") {
-        posiblesAltas.push({
-          fila: x.fila,
-          cuil: cuil,
-          nombre: mapaNomina[cuil].nombre,
-          legajo: mapaNomina[cuil].legajo,
-          dependencia: mapaNomina[cuil].dependencia
-        });
-      }
-    });
+  // Cruce directo en vivo Nómina (Dispensa = ART) vs Planilla
+  const dispensaSinDenuncia = [];
+  dispensaArt.forEach(item => {
+    const regs = mapaPlanilla[item.cuil] || [];
+    const abierto = regs.some(x => x.estado === "CONTINUA" || x.estado === "PENDIENTE");
+    if (!abierto) {
+      dispensaSinDenuncia.push({
+        cuil: item.cuil,
+        legajo: item.persona.legajo,
+        nombre: item.persona.nombre,
+        dependencia: item.persona.dependencia,
+        sContr: item.persona.sContr,
+        dispensa: item.persona.dispensa,
+        estadoPlanilla: regs.map(x => "Fila " + x.fila + " (" + x.estado + ")").join(", ") || "Sin registro"
+      });
+    }
   });
 
-  // Ordenar: NO_DENUNCIADO primero, luego CERRADO_EN_PLANILLA, luego OK
+  // Detectar casos CONTINUA en planilla que ya no están en Sin Alta (solo si hay registros ART cargados)
+  const posiblesAltas = [];
+  if (totalArt > 0) {
+    Object.keys(mapaPlanilla).forEach(cuil => {
+      if (!mapaNomina[cuil] || cuilsActivosArtNomina[cuil]) return;
+      mapaPlanilla[cuil].forEach(x => {
+        if (x.estado === "CONTINUA") {
+          posiblesAltas.push({
+            fila: x.fila,
+            cuil: cuil,
+            nombre: mapaNomina[cuil].nombre,
+            legajo: mapaNomina[cuil].legajo,
+            dependencia: mapaNomina[cuil].dependencia
+          });
+        }
+      });
+    });
+  }
+
   const orden = { NO_DENUNCIADO: 0, CERRADO_EN_PLANILLA: 1, OK: 2 };
   hallazgos.sort((a, b) => orden[a.categoria] - orden[b.categoria]);
 
   const tz = "America/Argentina/Buenos_Aires";
   return {
     ok: true,
+    fuente: fuente,
     fechaAuditoria: Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm"),
     resumen: {
       totalNomina: totalNomina,
@@ -300,9 +337,75 @@ function apiAuditarNominaSinAlta(registrosArt) {
       noDenunciados: noDenunciados,
       cerradosEnPlanilla: cerradosEnPlanilla,
       ok: ok,
-      posiblesAltas: posiblesAltas.length
+      posiblesAltas: posiblesAltas.length,
+      dispensaArtTotal: dispensaArt.length,
+      dispensaSinDenuncia: dispensaSinDenuncia.length
     },
     hallazgos: hallazgos,
-    posiblesAltas: posiblesAltas
+    posiblesAltas: posiblesAltas,
+    dispensaSinDenuncia: dispensaSinDenuncia
   };
+}
+
+/**
+ * Lee en vivo Nómina Dotación Pol. Pami II, Respuestas de formulario 3 y la pestaña puente ART_Sin_Alta_Vivo
+ */
+function apiAuditarEnVivoDesdeSheets() {
+  const ctx = leerMapaNominaYPlanilla_();
+  const shVivo = obtenerOCrearHojaArtVivo_(ctx.ssArt);
+  const vivoValues = shVivo.getDataRange().getValues();
+  const registros = [];
+  let fechaSnapshot = "";
+
+  for (let r = 1; r < vivoValues.length; r++) {
+    const row = vivoValues[r];
+    const cuil = String(row[2] || "").replace(/\D/g, "");
+    if (!cuil || cuil.length < 10) continue;
+    if (!fechaSnapshot && row[5]) fechaSnapshot = formatearFechaCelda(row[5]) || String(row[5]);
+    registros.push({
+      siniestro: String(row[0] || "").trim(),
+      apellidoNombre: String(row[1] || "").trim(),
+      cuil: cuil,
+      fSiniestro: formatearFechaCelda(row[3]) || String(row[3] || "").trim(),
+      estado: String(row[4] || "").trim()
+    });
+  }
+
+  const res = ejecutarCruceAuditoria_(ctx, registros, "Google Sheets en vivo (Nómina + Respuestas + ART_Sin_Alta_Vivo)");
+  res.fechaSnapshot = fechaSnapshot || "Sin datos cargados aún en ART_Sin_Alta_Vivo";
+  return res;
+}
+
+/**
+ * Cruza los siniestros "Sin Alta" exportados desde Provincia ART y los guarda en la pestaña puente ART_Sin_Alta_Vivo
+ */
+function apiAuditarNominaSinAlta(registrosArt) {
+  if (!Array.isArray(registrosArt) || !registrosArt.length) {
+    throw new Error("No se recibieron registros del archivo de Provincia ART.");
+  }
+
+  const ctx = leerMapaNominaYPlanilla_();
+  const shVivo = obtenerOCrearHojaArtVivo_(ctx.ssArt);
+  const tz = "America/Argentina/Buenos_Aires";
+  const ahora = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm");
+
+  // Persistir snapshot en la pestaña puente para futuras auditorías en 1 clic
+  if (shVivo.getLastRow() > 1) {
+    shVivo.getRange(2, 1, shVivo.getLastRow() - 1, 6).clearContent();
+  }
+  const filasGuardar = registrosArt.map(r => [
+    String(r.siniestro || ""),
+    String(r.apellidoNombre || ""),
+    String(r.cuil || "").replace(/\D/g, ""),
+    String(r.fSiniestro || ""),
+    String(r.estado || ""),
+    ahora
+  ]);
+  if (filasGuardar.length) {
+    shVivo.getRange(2, 1, filasGuardar.length, 6).setValues(filasGuardar);
+  }
+
+  const res = ejecutarCruceAuditoria_(ctx, registrosArt, "Excel Provincia ART guardado en ART_Sin_Alta_Vivo");
+  res.fechaSnapshot = ahora;
+  return res;
 }
