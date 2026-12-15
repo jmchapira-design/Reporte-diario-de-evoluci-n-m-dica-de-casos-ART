@@ -88,7 +88,7 @@
     .b-CONTINUA, .b-OK { background: var(--info-bg); color: var(--info-ink); }
     .b-PENDIENTE { background: var(--warn-bg); color: var(--warn-ink); }
     .b-ALTA { background: var(--ok-bg); color: var(--ok-ink); }
-    .b-RECHAZO, .b-NO_DENUNCIADO, .b-CERRADO_EN_PLANILLA, .b-DISPENSA_ART { background: var(--danger-bg); color: var(--danger-ink); }
+    .b-RECHAZO, .b-NO_DENUNCIADO, .b-CERRADO_EN_PLANILLA { background: var(--danger-bg); color: var(--danger-ink); }
     .b-DUPLICADO { background: #e2e8f0; color: #475569; }
     .alert-txt { display: block; font-size: 11px; color: var(--danger-ink); font-weight: 600; margin-top: 2px; }
     .sub { font-size: 11.5px; color: var(--muted); }
@@ -225,7 +225,7 @@
       <div class="live-box">
         <div>
           <b style="color:#0b5394;font-size:13.5px;">⚡ Cruce directo en Google Sheets (1 clic, sin subir archivos)</b>
-          <div class="sub" id="lblVivoInfo">Cruza Nómina (incl. Dispensa = ART) + Respuestas + último snapshot ART_Sin_Alta_Vivo.</div>
+          <div class="sub" id="lblVivoInfo">Cruza Nómina Dotación + Respuestas + último snapshot ART_Sin_Alta_Vivo.</div>
         </div>
         <button class="btn btn-primary" id="btnAuditVivo" onclick="auditarEnVivoSheets()">⚡ Auditar en vivo (Sheets)</button>
       </div>
@@ -487,20 +487,13 @@
       document.getElementById("auditResultado").style.display = "block";
       document.getElementById("auditKpis").innerHTML = `
         <div class="kv"><div class="k">Nómina Total (P.Perm)</div><div class="v"><b>${r.totalNomina}</b> (${r.totalPerm})</div></div>
-        <div class="kv"><div class="k">Dispensa ART s/Denuncia</div><div class="v" style="color:${r.dispensaSinDenuncia ? '#991b1b' : '#166534'}"><b>${r.dispensaSinDenuncia}</b></div></div>
         <div class="kv"><div class="k">Activos ART (En Nómina)</div><div class="v"><b>${r.totalArt}</b> (${r.enNomina})</div></div>
         <div class="kv"><div class="k">Sin Denuncia (ART)</div><div class="v" style="color:${r.noDenunciados ? '#991b1b' : '#166534'}"><b>${r.noDenunciados}</b></div></div>
         <div class="kv"><div class="k">Cerrados en Planilla</div><div class="v" style="color:${r.cerradosEnPlanilla ? '#991b1b' : '#166534'}"><b>${r.cerradosEnPlanilla}</b></div></div>
+        <div class="kv"><div class="k">OK (CONTINUA/PEND)</div><div class="v" style="color:#166534"><b>${r.ok}</b></div></div>
       `;
 
       let html = "";
-      if (res.dispensaSinDenuncia && res.dispensaSinDenuncia.length) {
-        html += `<div style="padding:10px 12px;background:#fee2e2;color:#991b1b;font-size:12.5px;border-bottom:1px solid #fecaca;">
-          <b>Alerta Nómina (Dispensa = ART sin denuncia abierta en planilla):</b><br/>
-          ${res.dispensaSinDenuncia.map(d => `• <b>${esc(d.nombre)}</b> (Leg. ${esc(d.legajo)} · CUIL ${esc(d.cuil)} · ${esc(d.dependencia)}) — En planilla: ${esc(d.estadoPlanilla)}`).join("<br/>")}
-        </div>`;
-      }
-
       if (res.hallazgos && res.hallazgos.length) {
         html += `
           <table>
