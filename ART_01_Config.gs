@@ -2,6 +2,8 @@
  * ART_01_Config.gs — Configuración central y mapeo dinámico de columnas
  */
 const ART_CONFIG = {
+  ART_SPREADSHEET_ID: "1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184",
+  NOMINA_SPREADSHEET_ID: "11XY3O-qswyG-4Y_wsA1v1MgWBT6g2TI3t8a4EqQIifQ",
   HOJA_ACTIVA: "Respuestas de formulario 3",
   HOJA_AUDITORIA: "Log_Auditoria_ART",
   ESTADOS_CERRADOS: ["ALTA", "RECHAZO", "DUPLICADO"],
