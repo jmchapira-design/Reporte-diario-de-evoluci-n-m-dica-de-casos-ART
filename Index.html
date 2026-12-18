@@ -228,7 +228,7 @@
           <b style="color:#0b5394;font-size:13.5px;">⚡ Cruce directo en Google Sheets (1 clic, sin subir archivos)</b>
           <div class="sub" id="lblVivoInfo">Cruza Nómina Dotación + Respuestas + último snapshot ART_Sin_Alta_Vivo.</div>
         </div>
-        <button class="btn btn-primary" id="btnAuditVivo" onclick="auditarEnVivoSheets()">⚡ Auditar en vivo (Sheets)</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-amber" id="btnSyncVivoArt" onclick="solicitarSyncEnVivoArt()">🔄 Consultar Provincia ART ahora</button><button class="btn btn-primary" id="btnAuditVivo" onclick="auditarEnVivoSheets()">⚡ Cruzar planilla (P. PERM.)</button></div>
       </div>
 
       <div class="dropzone" onclick="document.getElementById('fileArt').click()">
@@ -415,16 +415,73 @@
       google.script.run
         .withSuccessHandler(res => {
           btn.disabled = false;
-          btn.textContent = "⚡ Auditar en vivo (Sheets)";
+          btn.textContent = "⚡ Cruzar planilla (P. PERM.)";
           lbl.textContent = `Auditoría en vivo (${res.fechaAuditoria}) · Snapshot ART_Sin_Alta_Vivo: ${res.fechaSnapshot}`;
           mostrarResultadoAuditoria(res);
         })
         .withFailureHandler(err => {
           btn.disabled = false;
-          btn.textContent = "⚡ Auditar en vivo (Sheets)";
+          btn.textContent = "⚡ Cruzar planilla (P. PERM.)";
           lbl.textContent = "Error al auditar en vivo: " + (err.message || err);
         })
         .apiAuditarEnVivoDesdeSheets();
+    }
+
+    let _pollSyncTimer = null;
+    function solicitarSyncEnVivoArt() {
+      const btn = document.getElementById("btnSyncVivoArt");
+      const lbl = document.getElementById("lblVivoInfo");
+      if (!btn || !lbl) return;
+      if (_pollSyncTimer) { clearInterval(_pollSyncTimer); _pollSyncTimer = null; }
+      btn.disabled = true;
+      btn.textContent = "⏳ Solicitando...";
+      lbl.textContent = "Enviando orden de consulta en vivo a tu PC (vigilante local)...";
+      google.script.run
+        .withSuccessHandler(res => {
+          lbl.textContent = "Orden enviada (" + (res.fecha || "") + "). Esperando que el vigilante local inicie Provincia ART...";
+          btn.textContent = "⏳ Esperando PC...";
+          let intentos = 0;
+          _pollSyncTimer = setInterval(() => {
+            intentos++;
+            if (intentos > 18) { // 3 minutos
+              clearInterval(_pollSyncTimer);
+              _pollSyncTimer = null;
+              btn.disabled = false;
+              btn.textContent = "🔄 Consultar Provincia ART ahora";
+              lbl.textContent = "Tiempo agotado (3 min). Verificá que Iniciar_Vigilante_ART.bat esté abierto en tu PC.";
+              return;
+            }
+            google.script.run
+              .withSuccessHandler(st => {
+                const sw = String((st && st.solicitudWeb) || "").toUpperCase();
+                if (sw.startsWith("EN_CURSO")) {
+                  btn.textContent = "⏳ Consultando ART...";
+                  lbl.textContent = "El bot está consultando Provincia ART en vivo (casos activos + Sin Alta)...";
+                } else if (sw.startsWith("COMPLETADA")) {
+                  clearInterval(_pollSyncTimer);
+                  _pollSyncTimer = null;
+                  btn.disabled = false;
+                  btn.textContent = "🔄 Consultar Provincia ART ahora";
+                  lbl.textContent = "Provincia ART actualizado (" + (st.ultimaEjecucion || "") + "). Ejecutando cruce P. PERM....";
+                  auditarEnVivoSheets();
+                  if (typeof cargarDatos === "function") cargarDatos();
+                } else if (sw.startsWith("ERROR")) {
+                  clearInterval(_pollSyncTimer);
+                  _pollSyncTimer = null;
+                  btn.disabled = false;
+                  btn.textContent = "🔄 Consultar Provincia ART ahora";
+                  lbl.textContent = "El vigilante reportó un error al consultar Provincia ART. Revisá watch_sync_art.log.";
+                }
+              })
+              .apiLeerEstadoSyncArt();
+          }, 10000);
+        })
+        .withFailureHandler(err => {
+          btn.disabled = false;
+          btn.textContent = "🔄 Consultar Provincia ART ahora";
+          lbl.textContent = "No se pudo enviar la solicitud: " + (err.message || err);
+        })
+        .apiSolicitarSyncProvinciaArt();
     }
 
     function procesarArchivoArt(input) {
