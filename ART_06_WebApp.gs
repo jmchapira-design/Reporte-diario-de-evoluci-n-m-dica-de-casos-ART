@@ -388,3 +388,51 @@ function apiAuditarNominaSinAlta(registrosArt) {
   res.fechaSnapshot = ahora;
   return res;
 }
+
+/**
+ * Solicita al vigilante local en Windows ejecutar una sincronización en vivo con Provincia ART.
+ * Escribe 'PENDIENTE|<fecha>' en Sync_Estado_ART!H2.
+ */
+function apiSolicitarSyncProvinciaArt() {
+  const ss = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
+  const nombre = ART_CONFIG.HOJA_SYNC_ESTADO || "Sync_Estado_ART";
+  let sh = ss.getSheetByName(nombre);
+  if (!sh) {
+    sh = ss.insertSheet(nombre);
+    sh.getRange(1, 1, 1, 8).setValues([[
+      "ULTIMA_EJECUCION", "PROCESADOS", "ALTA", "RECHAZO", "CONTINUA", "ERRORES", "MENSAJE", "SOLICITUD_WEB"
+    ]]);
+  } else if (String(sh.getRange(1, 8).getValue() || "").trim() === "") {
+    sh.getRange(1, 8).setValue("SOLICITUD_WEB");
+  }
+  const tz = "America/Argentina/Buenos_Aires";
+  const ahora = Utilities.formatDate(new Date(), tz, "dd/MM/yyyy HH:mm:ss");
+  const valor = "PENDIENTE|" + ahora;
+  sh.getRange(2, 8).setValue(valor);
+  return { ok: true, solicitud: valor, fecha: ahora };
+}
+
+/**
+ * Consulta el estado actual de sincronización y de la solicitud web (Sync_Estado_ART!A2:H2).
+ */
+function apiLeerEstadoSyncArt() {
+  const ss = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
+  const nombre = ART_CONFIG.HOJA_SYNC_ESTADO || "Sync_Estado_ART";
+  const sh = ss.getSheetByName(nombre);
+  if (!sh || sh.getLastRow() < 2) {
+    return { ok: true, existe: false, solicitudWeb: "" };
+  }
+  const row = sh.getRange(2, 1, 1, 8).getValues()[0];
+  return {
+    ok: true,
+    existe: true,
+    ultimaEjecucion: formatearFechaCelda(row[0]) || String(row[0] || "").trim(),
+    procesados: Number(row[1] || 0),
+    alta: Number(row[2] || 0),
+    rechazo: Number(row[3] || 0),
+    continua: Number(row[4] || 0),
+    errores: Number(row[5] || 0),
+    mensaje: String(row[6] || "").trim(),
+    solicitudWeb: String(row[7] || "").trim()
+  };
+}
