@@ -7,6 +7,7 @@ const ART_CONFIG = {
   HOJA_ACTIVA: "Respuestas de formulario 3",
   HOJA_AUDITORIA: "Log_Auditoria_ART",
   HOJA_ART_VIVO: "ART_Sin_Alta_Vivo",
+  HOJA_SYNC_ESTADO: "Sync_Estado_ART",
   ESTADOS_CERRADOS: ["ALTA", "RECHAZO", "DUPLICADO"],
   HTTP_MAX_REINTENTOS: 3,
   HTTP_BACKOFF_MS: 1500,
