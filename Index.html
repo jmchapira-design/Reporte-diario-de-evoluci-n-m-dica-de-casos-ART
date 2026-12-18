@@ -127,6 +127,7 @@
       <div class="title">
         <h1>Seguimiento de Casos ART — PAMI II</h1>
         <p id="lblSync">Cargando datos en vivo desde Google Sheets...</p>
+        <p id="lblBotSync" style="margin:3px 0 0;font-size:11.5px;color:#0f766e;font-weight:600;"></p>
       </div>
       <div class="actions">
         <button class="btn btn-primary" id="btnSync" onclick="actualizarTodo()">↻ Refrescar planilla</button>
@@ -295,6 +296,17 @@
       const r = res.resumen;
       document.getElementById("lblSync").textContent = "Última lectura: " + res.ultimaActualizacion + " · Total registros: " + r.total;
       document.getElementById("lnkSheet").href = res.sheetUrl || "#";
+      const lblBot = document.getElementById("lblBotSync");
+      if (lblBot) {
+        if (res.syncEstado && res.syncEstado.ultimaEjecucion) {
+          const se = res.syncEstado;
+          lblBot.style.color = se.errores > 0 ? "#991b1b" : "#0f766e";
+          lblBot.textContent = `Bot Provincia ART: última sync ${se.ultimaEjecucion} · ${se.procesados} casos (${se.alta} altas, ${se.rechazo} rechazos, ${se.continua} continúa, ${se.errores} err.) · Auto: L-V 08:00 y 13:00`;
+        } else {
+          lblBot.style.color = "#64748b";
+          lblBot.textContent = "Bot Provincia ART (L-V 08:00 y 13:00): esperando primer reporte en Sync_Estado_ART.";
+        }
+      }
       document.getElementById("kActivos").textContent = (r.continua || 0) + (r.pendiente || 0);
       document.getElementById("kContinua").textContent = r.continua || 0;
       document.getElementById("kPendiente").textContent = r.pendiente || 0;
