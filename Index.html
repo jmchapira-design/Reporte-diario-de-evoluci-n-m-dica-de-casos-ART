@@ -129,7 +129,7 @@
         <p id="lblSync">Cargando datos en vivo desde Google Sheets...</p>
       </div>
       <div class="actions">
-        <button class="btn btn-primary" id="btnSync" onclick="actualizarTodo()">↻ Actualizar desde ART</button>
+        <button class="btn btn-primary" id="btnSync" onclick="actualizarTodo()">↻ Refrescar planilla</button>
         <button class="btn btn-amber" onclick="abrirAuditoria()">🔍 Auditar Nómina</button>
         <button class="btn btn-teal" id="btnMail" onclick="enviarCorreo()">✉ Enviar reporte</button>
         <a class="btn btn-ghost" id="lnkSheet" href="#" target="_blank" rel="noopener">Abrir Planilla ↗</a>
@@ -263,12 +263,12 @@
       google.script.run
         .withSuccessHandler(res => {
           btn.disabled = false;
-          btn.textContent = "↻ Actualizar desde ART";
+          btn.textContent = "↻ Refrescar planilla";
           onDatos(res);
         })
         .withFailureHandler(err => {
           btn.disabled = false;
-          btn.textContent = "↻ Actualizar desde ART";
+          btn.textContent = "↻ Refrescar planilla";
           alert("Error al actualizar: " + (err.message || err));
         })
         .apiActualizarYRefrescarART();
