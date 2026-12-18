@@ -29,12 +29,7 @@ function apiObtenerTableroART() {
   if (typeof ejecutarSaneamientoYAuditoria === "function") {
     try { ejecutarSaneamientoYAuditoria(); } catch (e) {}
   }
-  if (hayNuevos && typeof actualizarSiniestrosContinuos === "function") {
-    try { actualizarSiniestrosContinuos(); } catch (e) { Logger.log("Sync auto WebApp: " + e.message); }
-    values = sheet.getDataRange().getValues();
-  } else {
-    values = sheet.getDataRange().getValues();
-  }
+  values = sheet.getDataRange().getValues();
   const hoy = new Date();
   const tz = "America/Argentina/Buenos_Aires";
 
@@ -107,21 +102,12 @@ function apiObtenerTableroART() {
 }
 
 function apiActualizarYRefrescarART() {
-  let syncInfo = { ok: true, mensaje: "Actualizado desde Google Sheets." };
-  if (typeof actualizarSiniestrosContinuos === "function") {
-    try {
-      const r = actualizarSiniestrosContinuos();
-      if (r && r.mensaje) syncInfo = r;
-    } catch (e) {
-      syncInfo = { ok: false, mensaje: "Aviso sync ART: " + e.message };
-    }
-  }
   if (typeof ejecutarSaneamientoYAuditoria === "function") {
-    ejecutarSaneamientoYAuditoria();
+    try { ejecutarSaneamientoYAuditoria(); } catch (e) {}
   }
   const tablero = apiObtenerTableroART();
-  tablero.syncAviso = syncInfo.mensaje;
-  tablero.syncOk = syncInfo.ok;
+  tablero.syncAviso = "Datos actualizados en vivo desde Google Sheets (" + tablero.ultimaActualizacion + ").";
+  tablero.syncOk = true;
   return tablero;
 }
 
