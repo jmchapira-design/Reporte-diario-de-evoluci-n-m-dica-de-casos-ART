@@ -8,6 +8,26 @@ function doGet() {
     .addMetaTag("viewport", "width=device-width, initial-scale=1.0");
 }
 
+
+function leerEstadoSyncBot_(ss) {
+  try {
+    const sh = ss.getSheetByName(ART_CONFIG.HOJA_SYNC_ESTADO || "Sync_Estado_ART");
+    if (!sh || sh.getLastRow() < 2) return null;
+    const row = sh.getRange(2, 1, 1, 7).getValues()[0];
+    return {
+      ultimaEjecucion: formatearFechaCelda(row[0]) || String(row[0] || "").trim(),
+      procesados: Number(row[1] || 0),
+      alta: Number(row[2] || 0),
+      rechazo: Number(row[3] || 0),
+      continua: Number(row[4] || 0),
+      errores: Number(row[5] || 0),
+      mensaje: String(row[6] || "").trim()
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
 function apiObtenerTableroART() {
   const ss = SpreadsheetApp.openById(ART_CONFIG.ART_SPREADSHEET_ID);
   const sheet = ss.getSheetByName(ART_CONFIG.HOJA_ACTIVA);
@@ -96,6 +116,7 @@ function apiObtenerTableroART() {
     ok: true,
     ultimaActualizacion: Utilities.formatDate(hoy, tz, "dd/MM/yyyy HH:mm:ss"),
     sheetUrl: ss.getUrl(),
+    syncEstado: leerEstadoSyncBot_(ss),
     resumen: resumen,
     casos: casos.reverse()
   };
