@@ -443,12 +443,12 @@
           let intentos = 0;
           _pollSyncTimer = setInterval(() => {
             intentos++;
-            if (intentos > 18) { // 3 minutos
+            if (intentos > 36) { // 6 minutos
               clearInterval(_pollSyncTimer);
               _pollSyncTimer = null;
               btn.disabled = false;
               btn.textContent = "🔄 Consultar Provincia ART ahora";
-              lbl.textContent = "Tiempo agotado (3 min). Verificá que Iniciar_Vigilante_ART.bat esté abierto en tu PC.";
+              lbl.textContent = "Tiempo agotado (6 min). Verificá que Iniciar_Vigilante_ART.bat esté abierto en tu PC.";
               return;
             }
             google.script.run
