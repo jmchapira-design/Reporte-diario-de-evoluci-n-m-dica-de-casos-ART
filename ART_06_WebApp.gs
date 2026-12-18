@@ -188,7 +188,9 @@ function leerMapaNominaYPlanilla_() {
     if (!cuil || cuil.length < 10) continue;
     totalNomina++;
     const sContr = String(row[idxSContr] || "").trim().toUpperCase();
-    if (sContr.includes("PERM")) totalPerm++;
+    // Auditar exclusivamente Planta Permanente (P. PERM.)
+    if (!sContr.includes("PERM")) continue;
+    totalPerm++;
     mapaNomina[cuil] = {
       legajo: String(row[idxLeg] || "").trim(),
       nombre: (String(row[idxApe] || "").trim() + " " + String(row[idxNom] || "").trim()).trim(),
@@ -349,7 +351,7 @@ function apiAuditarEnVivoDesdeSheets() {
     });
   }
 
-  const res = ejecutarCruceAuditoria_(ctx, registros, "Google Sheets en vivo (Nómina + Respuestas + ART_Sin_Alta_Vivo)");
+  const res = ejecutarCruceAuditoria_(ctx, registros, "Google Sheets en vivo (solo P. PERM. + Respuestas + ART_Sin_Alta_Vivo)");
   res.fechaSnapshot = fechaSnapshot || "Sin datos cargados aún en ART_Sin_Alta_Vivo";
   return res;
 }
@@ -382,7 +384,7 @@ function apiAuditarNominaSinAlta(registrosArt) {
     shVivo.getRange(2, 1, filasGuardar.length, 6).setValues(filasGuardar);
   }
 
-  const res = ejecutarCruceAuditoria_(ctx, registrosArt, "Excel Provincia ART guardado en ART_Sin_Alta_Vivo");
+  const res = ejecutarCruceAuditoria_(ctx, registrosArt, "Excel Provincia ART guardado en ART_Sin_Alta_Vivo (solo P. PERM.)");
   res.fechaSnapshot = ahora;
   return res;
 }
