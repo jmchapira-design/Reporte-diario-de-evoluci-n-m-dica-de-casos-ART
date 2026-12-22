@@ -18,17 +18,22 @@
  * AN (40)       -> Log Mail Jefe
  * AO (41)       -> Log Tarjeta Reloj
  * ============================================================================
- * Actualización 22/12/2026:
- * - Parser estricto parsearFechaAR() para soportar Date, DD/MM/YYYY y YYYY-MM-DD
- *   sin invertir día/mes ni generar Invalid Date.
+ * Actualización 22/12/2026 (Opción B — Seguimiento provisorio + limpieza):
+ * - Parser estricto parsearFechaAR() (soporta Date, DD/MM/YYYY y YYYY-MM-DD).
  * - Optimización en lote (1 lectura + 1 escritura por mes) en marcarTarjetaReloj().
- * - Nuevo reconciliador idempotente sincronizarCierresATarjetaReloj() + trigger
- *   horario para procesar cierres actualizados por API externa (sync_provincia_art.py).
+ * - Casos CONTINUA se marcan día a día (inicio..hoy) con "ART en curso (pend.)"
+ *   sin pisar anotaciones manuales de RRHH.
+ * - Al cerrar como ALTA o RECHAZO se sobrescribe inicio..fechaCierre con la
+ *   leyenda definitiva y se limpian automáticamente días posteriores (hasta hoy)
+ *   que hayan quedado con marcas provisorias de ART.
+ * - Trigger horario sincronizarCierresATarjetaReloj() idempotente para cubrir
+ *   cierres escritos por API externa (sync_provincia_art.py).
  * ============================================================================
  */
 
 const SPREADSHEET_ID = "1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184";
 const NOMBRE_HOJA = "Respuestas de formulario 3";
+const LEYENDA_EN_CURSO = "ART en curso (pend.)";
 
 // ============================================================
 // MENÚ SUPERIOR PERSONALIZADO
@@ -36,7 +41,7 @@ const NOMBRE_HOJA = "Respuestas de formulario 3";
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🏥 ART Automatización')
-    .addItem('Sincronizar Cierres a Tarjeta Reloj', 'sincronizarCierresATarjetaReloj')
+    .addItem('Sincronizar Casos a Tarjeta Reloj', 'sincronizarCierresATarjetaReloj')
     .addItem('Instalar Trigger Horario Tarjeta Reloj', 'instalarTriggerTarjetaReloj')
     .addSeparator()
     .addItem('Sincronizar Casos CONTINUA con ART', 'actualizarSiniestrosContinuos')
@@ -46,7 +51,7 @@ function onOpen() {
 }
 
 // ============================================================
-// PARSER ESTRICTO DE FECHAS (soporta Date, DD/MM/YYYY, YYYY-MM-DD)
+// UTILIDADES DE FECHA, LEGAJO Y ETIQUETAS PROVISORIAS
 // ============================================================
 function parsearFechaAR(valor) {
   if (valor === null || valor === undefined || valor === "") return null;
@@ -94,6 +99,17 @@ function normalizarLegajo_(val) {
     .replace(/^0+/, "");
 }
 
+function esCeldaProvisoriaART_(valor) {
+  const s = String(valor === null || valor === undefined ? "" : valor).trim();
+  if (!s) return false;
+  return /^ART en curso/i.test(s) || /^C[oó]digo 97 ART$/i.test(s);
+}
+
+function obtenerHoySinHora_() {
+  const ahora = new Date();
+  return new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+}
+
 // ============================================================
 // FLUJO 1: Envío de Formulario (Nueva Denuncia)
 // ============================================================
@@ -110,7 +126,7 @@ function alEnviarFormulario(e) {
   const area = e.values[13];               // Col N (Área de Trabajo)
 
   procesarEnvioDenuncia(sheet, row, nombre, emailTrab, area);
-  marcarTarjetaReloj(sheet, legajo, fecha, fecha, "Código 97 ART", row);
+  marcarTarjetaReloj(sheet, legajo, fecha, fecha, LEYENDA_EN_CURSO, row, null, { soloSiVacioOProvisorio: true });
   auditarYConsultarFila_(sheet, row);
 }
 
@@ -151,65 +167,85 @@ function onEditInstalable(e) {
     const fechaAltaStr = Utilities.formatDate(fAlta, tz, "dd/MM/yyyy");
 
     if (estado === "ALTA") {
-      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "97 ART hasta " + fechaAltaStr, row);
+      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "97 ART hasta " + fechaAltaStr, row, null, { limpiarPosteriores: true });
       procesarEstado(sheet, row, data);
     } else if (estado === "RECHAZO") {
-      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "Rechazo ART hasta " + fechaAltaStr, row);
+      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "Rechazo ART hasta " + fechaAltaStr, row, null, { limpiarPosteriores: true });
       procesarEstado(sheet, row, data);
     }
   }
 }
 
 // ============================================================
-// RECONCILIADOR IDEMPOTENTE (Para cierres escritos por API / Bot local)
+// RECONCILIADOR IDEMPOTENTE (Opción B: Cierres + CONTINUA provisorio)
 // ============================================================
 function sincronizarCierresATarjetaReloj() {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheet = ss.getSheetByName(NOMBRE_HOJA);
   if (!sheet) {
     Logger.log("ERROR: No se encontró la hoja '" + NOMBRE_HOJA + "'.");
-    return { ok: false, revisados: 0, actualizados: 0, errores: 1 };
+    return { ok: false, revisados: 0, actualizados: 0, continuaActualizados: 0, errores: 1 };
   }
 
   const tz = ss.getSpreadsheetTimeZone();
+  const hoy = obtenerHoySinHora_();
+  const hoyStr = Utilities.formatDate(hoy, tz, "dd/MM/yyyy");
   const data = sheet.getDataRange().getValues();
-  const cacheHojas = {}; // cache compartido entre filas de la misma corrida
+  const cacheHojas = {};
 
   let revisados = 0;
   let actualizados = 0;
+  let continuaActualizados = 0;
   let errores = 0;
 
   for (let i = 1; i < data.length; i++) {
     const rowNum = i + 1;
     const row = data[i];
-    const estado = String(row[36] || "").trim().toUpperCase(); // Col AK
-    if (estado !== "ALTA" && estado !== "RECHAZO") continue;
-
-    revisados++;
-
-    const prefijoEsperado = estado === "ALTA" ? "97 ART hasta " : "Rechazo ART hasta ";
-    const logActual = String(row[40] || "").trim(); // Col AO
-    if (logActual.indexOf(prefijoEsperado) === 0 && !logActual.includes("ERROR")) {
-      continue; // Ya fue marcado en Tarjeta Reloj con este cierre
-    }
-
-    const fFin = parsearFechaAR(row[35]); // Col AJ
-    if (!fFin) continue;
-
     const legajo = row[2];       // Col C
     const fechaInicio = row[0];  // Col A
-    const fFinStr = Utilities.formatDate(fFin, tz, "dd/MM/yyyy");
-    const leyenda = prefijoEsperado + fFinStr;
+    const estado = String(row[36] || "").trim().toUpperCase(); // Col AK
+    const logActual = String(row[40] || "").trim(); // Col AO
 
-    const res = marcarTarjetaReloj(sheet, legajo, fechaInicio, fFin, leyenda, rowNum, cacheHojas);
-    if (res && res.ok) {
-      actualizados++;
-    } else {
-      errores++;
+    // 1. Casos cerrados: ALTA / RECHAZO
+    if (estado === "ALTA" || estado === "RECHAZO") {
+      revisados++;
+      const prefijoEsperado = estado === "ALTA" ? "97 ART hasta " : "Rechazo ART hasta ";
+      if (logActual.indexOf(prefijoEsperado) === 0 && !logActual.includes("ERROR")) {
+        continue; // Ya consolidado en Tarjeta Reloj
+      }
+
+      const fFin = parsearFechaAR(row[35]); // Col AJ
+      if (!fFin) continue;
+
+      const fFinStr = Utilities.formatDate(fFin, tz, "dd/MM/yyyy");
+      const leyenda = prefijoEsperado + fFinStr;
+
+      const res = marcarTarjetaReloj(
+        sheet, legajo, fechaInicio, fFin, leyenda, rowNum, cacheHojas,
+        { limpiarPosteriores: true }
+      );
+      if (res && res.ok) actualizados++;
+      else errores++;
+      continue;
+    }
+
+    // 2. Casos abiertos: CONTINUA (provisorio inicio..hoy sin pisar cargas manuales)
+    if (estado === "CONTINUA") {
+      const marcaDia = `${LEYENDA_EN_CURSO} al ${hoyStr}`;
+      if (logActual.indexOf(marcaDia) === 0 && !logActual.includes("ERROR")) {
+        continue; // Ya actualizado hoy
+      }
+
+      const res = marcarTarjetaReloj(
+        sheet, legajo, fechaInicio, hoy, LEYENDA_EN_CURSO, rowNum, cacheHojas,
+        { soloSiVacioOProvisorio: true, etiquetaLog: marcaDia }
+      );
+      if (res && res.ok) continuaActualizados++;
+      else errores++;
     }
   }
 
-  const resumen = `Reconciliación Tarjeta Reloj: ${actualizados} actualizado/s, ${errores} error/es (de ${revisados} caso/s cerrado/s).`;
+  const resumen = `Tarjeta Reloj: ${actualizados} cierre/s, ${continuaActualizados} CONTINUA provisorio/s, ${errores} error/es (de ${revisados} cerrado/s).`;
   Logger.log(resumen);
   try {
     if (SpreadsheetApp.getActiveSpreadsheet()) {
@@ -217,7 +253,7 @@ function sincronizarCierresATarjetaReloj() {
     }
   } catch (e) {}
 
-  return { ok: errores === 0, revisados, actualizados, errores, mensaje: resumen };
+  return { ok: errores === 0, revisados, actualizados, continuaActualizados, errores, mensaje: resumen };
 }
 
 function instalarTriggerTarjetaReloj() {
@@ -232,7 +268,7 @@ function instalarTriggerTarjetaReloj() {
     .everyHours(1)
     .create();
 
-  const msg = "Trigger horario instalado para sincronizarCierresATarjetaReloj().";
+  const msg = "Trigger horario instalado para sincronizarCierresATarjetaReloj() (Opción B: provisorios CONTINUA + limpieza al cierre).";
   Logger.log(msg);
   try {
     if (SpreadsheetApp.getActiveSpreadsheet()) {
@@ -242,17 +278,11 @@ function instalarTriggerTarjetaReloj() {
 }
 
 // ============================================================
-// MARCACIÓN EN TARJETA RELOJ (Optimizada: 1 lectura + 1 escritura por mes)
+// CARGA / CACHÉ DE HOJAS "Otras Causales"
 // ============================================================
-function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, cacheExterno) {
-  const ssActual = SpreadsheetApp.openById(SPREADSHEET_ID);
-  const tz = ssActual.getSpreadsheetTimeZone();
-
+function cargarMapaMesId_(ssActual) {
   const hojaConfig = ssActual.getSheetByName("Config_meses");
-  if (!hojaConfig) {
-    if (row) registrarLog(sheet, row, 41, "ERROR: falta hoja 'Config_meses'");
-    return { ok: false, celdas: 0 };
-  }
+  if (!hojaConfig) return null;
   const datosConfig = hojaConfig.getDataRange().getValues();
   const mapaMesId = {};
   for (let i = 1; i < datosConfig.length; i++) {
@@ -263,38 +293,145 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, 
       mapaMesId[`${anio}-${mes}`] = id;
     }
   }
+  return mapaMesId;
+}
 
-  const fInicio = parsearFechaAR(fechaInicio);
-  const fFin = parsearFechaAR(fechaFin);
-  if (!fInicio || !fFin) {
-    if (row) registrarLog(sheet, row, 41, `ERROR: fecha inválida (inicio=${fechaInicio}, fin=${fechaFin})`);
-    return { ok: false, celdas: 0 };
+function obtenerEntradaMes_(ssId, cache, tz, archivosFaltantes) {
+  let entrada = cache[ssId];
+  if (entrada !== undefined) return entrada;
+
+  try {
+    const ssExterno = SpreadsheetApp.openById(ssId);
+    const hojaMes = ssExterno.getSheetByName("Otras Causales");
+    if (!hojaMes) {
+      archivosFaltantes.push(ssId + " (sin pestaña 'Otras Causales')");
+      cache[ssId] = null;
+      return null;
+    }
+    const datos = hojaMes.getDataRange().getValues();
+    const mapaLegajoFila = {};
+    for (let f = 1; f < datos.length; f++) {
+      const leg = normalizarLegajo_(datos[f][0]);
+      if (leg && mapaLegajoFila[leg] === undefined) {
+        mapaLegajoFila[leg] = f; // 0-based
+      }
+    }
+    const mapaFechaCol = {};
+    for (let c = 2; c < datos[0].length; c++) {
+      const dtCol = parsearFechaAR(datos[0][c]);
+      if (!dtCol) continue;
+      const strCol = Utilities.formatDate(dtCol, tz, "yyyy-MM-dd");
+      mapaFechaCol[strCol] = c; // 0-based
+    }
+    entrada = { hojaMes, datos, mapaLegajoFila, mapaFechaCol };
+    cache[ssId] = entrada;
+    return entrada;
+  } catch (err) {
+    archivosFaltantes.push(ssId + " (" + err.message + ")");
+    cache[ssId] = null;
+    return null;
   }
+}
 
-  if (fFin < fInicio) {
-    if (row) registrarLog(sheet, row, 41, `ERROR: fecha fin menor a inicio (${Utilities.formatDate(fInicio, tz, "dd/MM/yyyy")} > ${Utilities.formatDate(fFin, tz, "dd/MM/yyyy")})`);
-    return { ok: false, celdas: 0 };
-  }
-
-  const legajoNorm = normalizarLegajo_(legajo);
-  if (!legajoNorm) {
-    if (row) registrarLog(sheet, row, 41, "ERROR: legajo vacío");
-    return { ok: false, celdas: 0 };
-  }
-
-  // Agrupar todos los días del rango por mes/año
+function agruparDiasPorMes_(fDesde, fHasta, tz) {
   const diasPorMes = {};
-  const cursor = new Date(fInicio.getFullYear(), fInicio.getMonth(), fInicio.getDate());
-  while (cursor <= fFin) {
+  const cursor = new Date(fDesde.getFullYear(), fDesde.getMonth(), fDesde.getDate());
+  while (cursor <= fHasta) {
     const claveMes = `${cursor.getFullYear()}-${cursor.getMonth() + 1}`;
     const strDia = Utilities.formatDate(cursor, tz, "yyyy-MM-dd");
     if (!diasPorMes[claveMes]) diasPorMes[claveMes] = [];
     diasPorMes[claveMes].push(strDia);
     cursor.setDate(cursor.getDate() + 1);
   }
+  return diasPorMes;
+}
 
+// Limpia celdas provisorias ("ART en curso..." o "Código 97 ART") posteriores a fechaCierre hasta hoy
+function limpiarProvisoriosPosteriores_(tz, mapaMesId, legajoNorm, fCierre, cache, archivosFaltantes) {
+  const hoy = obtenerHoySinHora_();
+  const desde = new Date(fCierre.getFullYear(), fCierre.getMonth(), fCierre.getDate() + 1);
+  if (desde > hoy) return 0;
+
+  const diasPorMes = agruparDiasPorMes_(desde, hoy, tz);
+  let limpiadas = 0;
+
+  Object.keys(diasPorMes).forEach(claveMes => {
+    const ssId = mapaMesId[claveMes];
+    if (!ssId) return;
+
+    const entrada = obtenerEntradaMes_(ssId, cache, tz, archivosFaltantes);
+    if (!entrada) return;
+
+    const filaIdx = entrada.mapaLegajoFila[legajoNorm];
+    if (filaIdx === undefined) return;
+
+    const colsALimpiar = [];
+    diasPorMes[claveMes].forEach(strDia => {
+      const colIdx = entrada.mapaFechaCol[strDia];
+      if (colIdx !== undefined && esCeldaProvisoriaART_(entrada.datos[filaIdx][colIdx])) {
+        colsALimpiar.push(colIdx);
+      }
+    });
+
+    if (colsALimpiar.length === 0) return;
+
+    const minCol = Math.min.apply(null, colsALimpiar);
+    const maxCol = Math.max.apply(null, colsALimpiar);
+    const ancho = maxCol - minCol + 1;
+    const filaActual = entrada.datos[filaIdx].slice(minCol, maxCol + 1);
+
+    colsALimpiar.forEach(cIdx => {
+      filaActual[cIdx - minCol] = "";
+      entrada.datos[filaIdx][cIdx] = "";
+      limpiadas++;
+    });
+
+    entrada.hojaMes.getRange(filaIdx + 1, minCol + 1, 1, ancho).setValues([filaActual]);
+  });
+
+  return limpiadas;
+}
+
+// ============================================================
+// MARCACIÓN EN TARJETA RELOJ (Optimizada: 1 lectura + 1 escritura por mes)
+// ============================================================
+function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, cacheExterno, opciones) {
+  const opts = opciones || {};
+  const soloSiVacioOProvisorio = Boolean(opts.soloSiVacioOProvisorio);
+  const limpiarPosteriores = Boolean(opts.limpiarPosteriores);
+  const etiquetaLog = opts.etiquetaLog || leyenda;
+
+  const ssActual = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const tz = ssActual.getSpreadsheetTimeZone();
+
+  const mapaMesId = cargarMapaMesId_(ssActual);
+  if (!mapaMesId) {
+    if (row) registrarLog(sheet, row, 41, "ERROR: falta hoja 'Config_meses'");
+    return { ok: false, celdas: 0, limpiadas: 0 };
+  }
+
+  const fInicio = parsearFechaAR(fechaInicio);
+  const fFin = parsearFechaAR(fechaFin);
+  if (!fInicio || !fFin) {
+    if (row) registrarLog(sheet, row, 41, `ERROR: fecha inválida (inicio=${fechaInicio}, fin=${fechaFin})`);
+    return { ok: false, celdas: 0, limpiadas: 0 };
+  }
+
+  if (fFin < fInicio) {
+    if (row) registrarLog(sheet, row, 41, `ERROR: fecha fin menor a inicio (${Utilities.formatDate(fInicio, tz, "dd/MM/yyyy")} > ${Utilities.formatDate(fFin, tz, "dd/MM/yyyy")})`);
+    return { ok: false, celdas: 0, limpiadas: 0 };
+  }
+
+  const legajoNorm = normalizarLegajo_(legajo);
+  if (!legajoNorm) {
+    if (row) registrarLog(sheet, row, 41, "ERROR: legajo vacío");
+    return { ok: false, celdas: 0, limpiadas: 0 };
+  }
+
+  const diasPorMes = agruparDiasPorMes_(fInicio, fFin, tz);
   const cache = cacheExterno || {};
   let celdasMarcadas = 0;
+  let celdasRespetadas = 0;
   const archivosFaltantes = [];
   let legajoNoEncontrado = false;
 
@@ -305,39 +442,7 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, 
       return;
     }
 
-    let entrada = cache[ssId];
-    if (entrada === undefined) {
-      try {
-        const ssExterno = SpreadsheetApp.openById(ssId);
-        const hojaMes = ssExterno.getSheetByName("Otras Causales");
-        if (!hojaMes) {
-          archivosFaltantes.push(ssId + " (sin pestaña 'Otras Causales')");
-          cache[ssId] = null;
-          return;
-        }
-        const datos = hojaMes.getDataRange().getValues();
-        const mapaLegajoFila = {};
-        for (let f = 1; f < datos.length; f++) {
-          const leg = normalizarLegajo_(datos[f][0]);
-          if (leg && mapaLegajoFila[leg] === undefined) {
-            mapaLegajoFila[leg] = f; // índice 0-based en datos
-          }
-        }
-        const mapaFechaCol = {};
-        for (let c = 2; c < datos[0].length; c++) {
-          const dtCol = parsearFechaAR(datos[0][c]);
-          if (!dtCol) continue;
-          const strCol = Utilities.formatDate(dtCol, tz, "yyyy-MM-dd");
-          mapaFechaCol[strCol] = c; // índice 0-based en datos
-        }
-        entrada = { hojaMes, datos, mapaLegajoFila, mapaFechaCol };
-        cache[ssId] = entrada;
-      } catch (err) {
-        archivosFaltantes.push(ssId + " (" + err.message + ")");
-        cache[ssId] = null;
-        return;
-      }
-    }
+    const entrada = obtenerEntradaMes_(ssId, cache, tz, archivosFaltantes);
     if (!entrada) return;
 
     const filaIdx = entrada.mapaLegajoFila[legajoNorm];
@@ -349,12 +454,17 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, 
     const colsAMarcar = [];
     diasPorMes[claveMes].forEach(strDia => {
       const colIdx = entrada.mapaFechaCol[strDia];
-      if (colIdx !== undefined) colsAMarcar.push(colIdx);
+      if (colIdx === undefined) return;
+      const valActual = String(entrada.datos[filaIdx][colIdx] || "").trim();
+      if (soloSiVacioOProvisorio && valActual !== "" && !esCeldaProvisoriaART_(valActual)) {
+        celdasRespetadas++;
+        return; // Preservar cargas manuales de RRHH (Parte Enf., ACA, etc.)
+      }
+      colsAMarcar.push(colIdx);
     });
 
     if (colsAMarcar.length === 0) return;
 
-    // Escritura en lote en un solo rango contiguo de la fila del agente
     const minCol = Math.min.apply(null, colsAMarcar);
     const maxCol = Math.max.apply(null, colsAMarcar);
     const ancho = maxCol - minCol + 1;
@@ -362,19 +472,29 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, 
 
     colsAMarcar.forEach(cIdx => {
       filaActual[cIdx - minCol] = leyenda;
-      entrada.datos[filaIdx][cIdx] = leyenda; // mantener caché sincronizada
+      entrada.datos[filaIdx][cIdx] = leyenda;
       celdasMarcadas++;
     });
 
     entrada.hojaMes.getRange(filaIdx + 1, minCol + 1, 1, ancho).setValues([filaActual]);
   });
 
-  if (!row) return { ok: celdasMarcadas > 0, celdas: celdasMarcadas };
+  // Limpieza automática de marcas provisorias posteriores a cierre retroactivo
+  let limpiadas = 0;
+  if (limpiarPosteriores) {
+    limpiadas = limpiarProvisoriosPosteriores_(tz, mapaMesId, legajoNorm, fFin, cache, archivosFaltantes);
+  }
 
-  if (celdasMarcadas > 0) {
-    const sufijoAviso = archivosFaltantes.length > 0 ? " | Aviso: " + archivosFaltantes.join(" | ") : "";
-    registrarLog(sheet, row, 41, leyenda + " (" + celdasMarcadas + " día/s marcados)" + sufijoAviso);
-    return { ok: true, celdas: celdasMarcadas };
+  if (!row) return { ok: (celdasMarcadas > 0 || celdasRespetadas > 0), celdas: celdasMarcadas, limpiadas };
+
+  if (celdasMarcadas > 0 || celdasRespetadas > 0) {
+    const extras = [];
+    if (limpiadas > 0) extras.push(`${limpiadas} prov. limpiado/s`);
+    if (celdasRespetadas > 0) extras.push(`${celdasRespetadas} manual/es respetada/s`);
+    if (archivosFaltantes.length > 0) extras.push("Aviso: " + archivosFaltantes.join(" | "));
+    const sufijo = extras.length > 0 ? " | " + extras.join(" | ") : "";
+    registrarLog(sheet, row, 41, `${etiquetaLog} (${celdasMarcadas} día/s marcados)${sufijo}`);
+    return { ok: true, celdas: celdasMarcadas, limpiadas };
   } else if (archivosFaltantes.length > 0) {
     registrarLog(sheet, row, 41, "ERROR: no se pudo abrir tarjeta reloj: " + archivosFaltantes.join(" | "));
   } else if (legajoNoEncontrado) {
@@ -382,7 +502,7 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, 
   } else {
     registrarLog(sheet, row, 41, "ERROR: 0 días marcados - revisar Config_meses/fechas");
   }
-  return { ok: false, celdas: 0 };
+  return { ok: false, celdas: 0, limpiadas: 0 };
 }
 
 // ============================================================
@@ -595,7 +715,7 @@ function actualizarSiniestrosContinuos() {
             const fStr = Utilities.formatDate(fRes, tz, "dd/MM/yyyy");
             const etiqueta = resultado.estadoNormalizado === 'ALTA' ? "97 ART hasta " : "Rechazo ART hasta ";
 
-            marcarTarjetaReloj(sheet, legajo, fechaInicio, fRes, etiqueta + fStr, i + 1);
+            marcarTarjetaReloj(sheet, legajo, fechaInicio, fRes, etiqueta + fStr, i + 1, null, { limpiarPosteriores: true });
             procesarEstado(sheet, i + 1, rowData);
           }
         }
