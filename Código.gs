@@ -18,6 +18,13 @@
  * AN (40)       -> Log Mail Jefe
  * AO (41)       -> Log Tarjeta Reloj
  * ============================================================================
+ * Actualización 22/12/2026:
+ * - Parser estricto parsearFechaAR() para soportar Date, DD/MM/YYYY y YYYY-MM-DD
+ *   sin invertir día/mes ni generar Invalid Date.
+ * - Optimización en lote (1 lectura + 1 escritura por mes) en marcarTarjetaReloj().
+ * - Nuevo reconciliador idempotente sincronizarCierresATarjetaReloj() + trigger
+ *   horario para procesar cierres actualizados por API externa (sync_provincia_art.py).
+ * ============================================================================
  */
 
 const SPREADSHEET_ID = "1K_BZQS-7CfsygD9d8V8UudWN6gMqaCdnfufA9D5P184";
@@ -29,10 +36,62 @@ const NOMBRE_HOJA = "Respuestas de formulario 3";
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🏥 ART Automatización')
+    .addItem('Sincronizar Cierres a Tarjeta Reloj', 'sincronizarCierresATarjetaReloj')
+    .addItem('Instalar Trigger Horario Tarjeta Reloj', 'instalarTriggerTarjetaReloj')
+    .addSeparator()
     .addItem('Sincronizar Casos CONTINUA con ART', 'actualizarSiniestrosContinuos')
     .addSeparator()
     .addItem('Configurar Credenciales ART', 'configurarCredenciales')
     .addToUi();
+}
+
+// ============================================================
+// PARSER ESTRICTO DE FECHAS (soporta Date, DD/MM/YYYY, YYYY-MM-DD)
+// ============================================================
+function parsearFechaAR(valor) {
+  if (valor === null || valor === undefined || valor === "") return null;
+
+  if (valor instanceof Date) {
+    if (isNaN(valor.getTime())) return null;
+    return new Date(valor.getFullYear(), valor.getMonth(), valor.getDate());
+  }
+
+  const s = String(valor).trim();
+  if (!s || /^no$/i.test(s) || /^sin_fecha$/i.test(s) || s === "-") return null;
+
+  // Formato DD/MM/YYYY (con hora opcional)
+  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s.*)?$/);
+  if (m) {
+    const d = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10) - 1;
+    const y = parseInt(m[3], 10);
+    const dt = new Date(y, mo, d);
+    if (dt.getFullYear() === y && dt.getMonth() === mo && dt.getDate() === d) return dt;
+    return null;
+  }
+
+  // Formato YYYY-MM-DD (ISO, con T/hora opcional)
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+  if (m) {
+    const y = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10) - 1;
+    const d = parseInt(m[3], 10);
+    const dt = new Date(y, mo, d);
+    if (dt.getFullYear() === y && dt.getMonth() === mo && dt.getDate() === d) return dt;
+    return null;
+  }
+
+  // Fallback seguro
+  const dt = new Date(s);
+  if (isNaN(dt.getTime())) return null;
+  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+}
+
+function normalizarLegajo_(val) {
+  return String(val === null || val === undefined ? "" : val)
+    .trim()
+    .replace(/\.0+$/, "")
+    .replace(/^0+/, "");
 }
 
 // ============================================================
@@ -82,107 +141,240 @@ function onEditInstalable(e) {
   // Columnas AJ (36) o AK (37)
   if (col === 36 || col === 37) {
     const estado = String(data[36] || '').trim().toUpperCase(); // Col AK
-    const fechaAlta = data[35];                                 // Col AJ
-    if (!fechaAlta || fechaAlta === "NO") return;
+    const fAlta = parsearFechaAR(data[35]);                     // Col AJ
+    if (!fAlta) return;
 
     const legajo = data[2];       // Col C (Legajo)
     const fechaInicio = data[0];  // Col A (Fecha de la denuncia)
 
     const tz = SpreadsheetApp.openById(SPREADSHEET_ID).getSpreadsheetTimeZone();
-    const fechaAltaStr = Utilities.formatDate(new Date(fechaAlta), tz, "dd/MM/yyyy");
+    const fechaAltaStr = Utilities.formatDate(fAlta, tz, "dd/MM/yyyy");
 
     if (estado === "ALTA") {
-      marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaAlta, "97 ART hasta " + fechaAltaStr, row);
+      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "97 ART hasta " + fechaAltaStr, row);
       procesarEstado(sheet, row, data);
     } else if (estado === "RECHAZO") {
-      marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaAlta, "Rechazo ART hasta " + fechaAltaStr, row);
+      marcarTarjetaReloj(sheet, legajo, fechaInicio, fAlta, "Rechazo ART hasta " + fechaAltaStr, row);
       procesarEstado(sheet, row, data);
     }
   }
 }
 
 // ============================================================
-// MARCACIÓN EN TARJETA RELOJ (Archivos externos mensuales)
+// RECONCILIADOR IDEMPOTENTE (Para cierres escritos por API / Bot local)
 // ============================================================
-function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row) {
+function sincronizarCierresATarjetaReloj() {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const sheet = ss.getSheetByName(NOMBRE_HOJA);
+  if (!sheet) {
+    Logger.log("ERROR: No se encontró la hoja '" + NOMBRE_HOJA + "'.");
+    return { ok: false, revisados: 0, actualizados: 0, errores: 1 };
+  }
+
+  const tz = ss.getSpreadsheetTimeZone();
+  const data = sheet.getDataRange().getValues();
+  const cacheHojas = {}; // cache compartido entre filas de la misma corrida
+
+  let revisados = 0;
+  let actualizados = 0;
+  let errores = 0;
+
+  for (let i = 1; i < data.length; i++) {
+    const rowNum = i + 1;
+    const row = data[i];
+    const estado = String(row[36] || "").trim().toUpperCase(); // Col AK
+    if (estado !== "ALTA" && estado !== "RECHAZO") continue;
+
+    revisados++;
+
+    const prefijoEsperado = estado === "ALTA" ? "97 ART hasta " : "Rechazo ART hasta ";
+    const logActual = String(row[40] || "").trim(); // Col AO
+    if (logActual.indexOf(prefijoEsperado) === 0 && !logActual.includes("ERROR")) {
+      continue; // Ya fue marcado en Tarjeta Reloj con este cierre
+    }
+
+    const fFin = parsearFechaAR(row[35]); // Col AJ
+    if (!fFin) continue;
+
+    const legajo = row[2];       // Col C
+    const fechaInicio = row[0];  // Col A
+    const fFinStr = Utilities.formatDate(fFin, tz, "dd/MM/yyyy");
+    const leyenda = prefijoEsperado + fFinStr;
+
+    const res = marcarTarjetaReloj(sheet, legajo, fechaInicio, fFin, leyenda, rowNum, cacheHojas);
+    if (res && res.ok) {
+      actualizados++;
+    } else {
+      errores++;
+    }
+  }
+
+  const resumen = `Reconciliación Tarjeta Reloj: ${actualizados} actualizado/s, ${errores} error/es (de ${revisados} caso/s cerrado/s).`;
+  Logger.log(resumen);
+  try {
+    if (SpreadsheetApp.getActiveSpreadsheet()) {
+      SpreadsheetApp.getActiveSpreadsheet().toast(resumen, "Tarjeta Reloj", 6);
+    }
+  } catch (e) {}
+
+  return { ok: errores === 0, revisados, actualizados, errores, mensaje: resumen };
+}
+
+function instalarTriggerTarjetaReloj() {
+  ScriptApp.getProjectTriggers().forEach(t => {
+    if (t.getHandlerFunction() === "sincronizarCierresATarjetaReloj") {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+
+  ScriptApp.newTrigger("sincronizarCierresATarjetaReloj")
+    .timeBased()
+    .everyHours(1)
+    .create();
+
+  const msg = "Trigger horario instalado para sincronizarCierresATarjetaReloj().";
+  Logger.log(msg);
+  try {
+    if (SpreadsheetApp.getActiveSpreadsheet()) {
+      SpreadsheetApp.getUi().alert(msg);
+    }
+  } catch (e) {}
+}
+
+// ============================================================
+// MARCACIÓN EN TARJETA RELOJ (Optimizada: 1 lectura + 1 escritura por mes)
+// ============================================================
+function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row, cacheExterno) {
   const ssActual = SpreadsheetApp.openById(SPREADSHEET_ID);
   const tz = ssActual.getSpreadsheetTimeZone();
 
   const hojaConfig = ssActual.getSheetByName("Config_meses");
   if (!hojaConfig) {
     if (row) registrarLog(sheet, row, 41, "ERROR: falta hoja 'Config_meses'");
-    return;
+    return { ok: false, celdas: 0 };
   }
   const datosConfig = hojaConfig.getDataRange().getValues();
-
-  const fInicio = new Date(fechaInicio);
-  const fFin = new Date(fechaFin);
-  const legajoNorm = String(legajo).trim().replace(/^0+/, "");
-
-  let celdasMarcadas = 0;
-  let archivosFaltantes = [];
-  let legajoNoEncontrado = false;
-  const cacheArchivos = {};
-
-  let fechaActual = new Date(fInicio);
-  fechaActual.setHours(0, 0, 0, 0);
-  const fFinNorm = new Date(fFin);
-  fFinNorm.setHours(0, 0, 0, 0);
-
-  while (fechaActual <= fFinNorm) {
-    const m = fechaActual.getMonth() + 1;
-    const a = fechaActual.getFullYear();
-    const strDia = Utilities.formatDate(fechaActual, tz, "yyyy-MM-dd");
-
-    for (let i = 1; i < datosConfig.length; i++) {
-      if (datosConfig[i][0] != m || datosConfig[i][1] != a) continue;
-
-      const ssId = extraerSpreadsheetId(datosConfig[i][2]);
-      let hojaMes = cacheArchivos[ssId];
-
-      if (hojaMes === undefined) {
-        try {
-          const ssExterno = SpreadsheetApp.openById(ssId);
-          hojaMes = ssExterno.getSheetByName("Otras Causales");
-          if (!hojaMes) {
-            archivosFaltantes.push(ssId + " (sin pestaña 'Otras Causales')");
-            cacheArchivos[ssId] = null;
-            continue;
-          }
-          cacheArchivos[ssId] = hojaMes;
-        } catch (err) {
-          archivosFaltantes.push(ssId + " (" + err.message + ")");
-          cacheArchivos[ssId] = null;
-          continue;
-        }
-      }
-      if (!hojaMes) continue;
-
-      const datos = hojaMes.getDataRange().getValues();
-      let filaLegajo = -1;
-      for (let f = 0; f < datos.length; f++) {
-        const legajoHoja = String(datos[f][0]).trim().replace(/^0+/, "");
-        if (legajoHoja === legajoNorm) { filaLegajo = f; break; }
-      }
-      if (filaLegajo === -1) { legajoNoEncontrado = true; continue; }
-
-      for (let c = 2; c < datos[0].length; c++) {
-        const celda = datos[0][c];
-        if (!(celda instanceof Date) && isNaN(new Date(celda).getTime())) continue;
-        const strCol = Utilities.formatDate(new Date(celda), tz, "yyyy-MM-dd");
-        if (strCol === strDia) {
-          hojaMes.getRange(filaLegajo + 1, c + 1).setValue(leyenda);
-          celdasMarcadas++;
-        }
-      }
+  const mapaMesId = {};
+  for (let i = 1; i < datosConfig.length; i++) {
+    const mes = Number(datosConfig[i][0]);
+    const anio = Number(datosConfig[i][1]);
+    const id = extraerSpreadsheetId(datosConfig[i][2]);
+    if (mes && anio && id) {
+      mapaMesId[`${anio}-${mes}`] = id;
     }
-    fechaActual.setDate(fechaActual.getDate() + 1);
   }
 
-  if (!row) return;
+  const fInicio = parsearFechaAR(fechaInicio);
+  const fFin = parsearFechaAR(fechaFin);
+  if (!fInicio || !fFin) {
+    if (row) registrarLog(sheet, row, 41, `ERROR: fecha inválida (inicio=${fechaInicio}, fin=${fechaFin})`);
+    return { ok: false, celdas: 0 };
+  }
+
+  if (fFin < fInicio) {
+    if (row) registrarLog(sheet, row, 41, `ERROR: fecha fin menor a inicio (${Utilities.formatDate(fInicio, tz, "dd/MM/yyyy")} > ${Utilities.formatDate(fFin, tz, "dd/MM/yyyy")})`);
+    return { ok: false, celdas: 0 };
+  }
+
+  const legajoNorm = normalizarLegajo_(legajo);
+  if (!legajoNorm) {
+    if (row) registrarLog(sheet, row, 41, "ERROR: legajo vacío");
+    return { ok: false, celdas: 0 };
+  }
+
+  // Agrupar todos los días del rango por mes/año
+  const diasPorMes = {};
+  const cursor = new Date(fInicio.getFullYear(), fInicio.getMonth(), fInicio.getDate());
+  while (cursor <= fFin) {
+    const claveMes = `${cursor.getFullYear()}-${cursor.getMonth() + 1}`;
+    const strDia = Utilities.formatDate(cursor, tz, "yyyy-MM-dd");
+    if (!diasPorMes[claveMes]) diasPorMes[claveMes] = [];
+    diasPorMes[claveMes].push(strDia);
+    cursor.setDate(cursor.getDate() + 1);
+  }
+
+  const cache = cacheExterno || {};
+  let celdasMarcadas = 0;
+  const archivosFaltantes = [];
+  let legajoNoEncontrado = false;
+
+  Object.keys(diasPorMes).forEach(claveMes => {
+    const ssId = mapaMesId[claveMes];
+    if (!ssId) {
+      archivosFaltantes.push(claveMes + " (sin configurar en Config_meses)");
+      return;
+    }
+
+    let entrada = cache[ssId];
+    if (entrada === undefined) {
+      try {
+        const ssExterno = SpreadsheetApp.openById(ssId);
+        const hojaMes = ssExterno.getSheetByName("Otras Causales");
+        if (!hojaMes) {
+          archivosFaltantes.push(ssId + " (sin pestaña 'Otras Causales')");
+          cache[ssId] = null;
+          return;
+        }
+        const datos = hojaMes.getDataRange().getValues();
+        const mapaLegajoFila = {};
+        for (let f = 1; f < datos.length; f++) {
+          const leg = normalizarLegajo_(datos[f][0]);
+          if (leg && mapaLegajoFila[leg] === undefined) {
+            mapaLegajoFila[leg] = f; // índice 0-based en datos
+          }
+        }
+        const mapaFechaCol = {};
+        for (let c = 2; c < datos[0].length; c++) {
+          const dtCol = parsearFechaAR(datos[0][c]);
+          if (!dtCol) continue;
+          const strCol = Utilities.formatDate(dtCol, tz, "yyyy-MM-dd");
+          mapaFechaCol[strCol] = c; // índice 0-based en datos
+        }
+        entrada = { hojaMes, datos, mapaLegajoFila, mapaFechaCol };
+        cache[ssId] = entrada;
+      } catch (err) {
+        archivosFaltantes.push(ssId + " (" + err.message + ")");
+        cache[ssId] = null;
+        return;
+      }
+    }
+    if (!entrada) return;
+
+    const filaIdx = entrada.mapaLegajoFila[legajoNorm];
+    if (filaIdx === undefined) {
+      legajoNoEncontrado = true;
+      return;
+    }
+
+    const colsAMarcar = [];
+    diasPorMes[claveMes].forEach(strDia => {
+      const colIdx = entrada.mapaFechaCol[strDia];
+      if (colIdx !== undefined) colsAMarcar.push(colIdx);
+    });
+
+    if (colsAMarcar.length === 0) return;
+
+    // Escritura en lote en un solo rango contiguo de la fila del agente
+    const minCol = Math.min.apply(null, colsAMarcar);
+    const maxCol = Math.max.apply(null, colsAMarcar);
+    const ancho = maxCol - minCol + 1;
+    const filaActual = entrada.datos[filaIdx].slice(minCol, maxCol + 1);
+
+    colsAMarcar.forEach(cIdx => {
+      filaActual[cIdx - minCol] = leyenda;
+      entrada.datos[filaIdx][cIdx] = leyenda; // mantener caché sincronizada
+      celdasMarcadas++;
+    });
+
+    entrada.hojaMes.getRange(filaIdx + 1, minCol + 1, 1, ancho).setValues([filaActual]);
+  });
+
+  if (!row) return { ok: celdasMarcadas > 0, celdas: celdasMarcadas };
 
   if (celdasMarcadas > 0) {
-    registrarLog(sheet, row, 41, leyenda + " (" + celdasMarcadas + " día/s marcados)");
+    const sufijoAviso = archivosFaltantes.length > 0 ? " | Aviso: " + archivosFaltantes.join(" | ") : "";
+    registrarLog(sheet, row, 41, leyenda + " (" + celdasMarcadas + " día/s marcados)" + sufijoAviso);
+    return { ok: true, celdas: celdasMarcadas };
   } else if (archivosFaltantes.length > 0) {
     registrarLog(sheet, row, 41, "ERROR: no se pudo abrir tarjeta reloj: " + archivosFaltantes.join(" | "));
   } else if (legajoNoEncontrado) {
@@ -190,6 +382,7 @@ function marcarTarjetaReloj(sheet, legajo, fechaInicio, fechaFin, leyenda, row) 
   } else {
     registrarLog(sheet, row, 41, "ERROR: 0 días marcados - revisar Config_meses/fechas");
   }
+  return { ok: false, celdas: 0 };
 }
 
 // ============================================================
@@ -262,10 +455,11 @@ function procesarEstado(sheet, row, data) {
   const emailJefe = buscarEmailJefe(area);
 
   const tz = SpreadsheetApp.openById(SPREADSHEET_ID).getSpreadsheetTimeZone();
-  const fechaAlta = new Date(data[35]);                 // Col AJ
+  const fechaAlta = parsearFechaAR(data[35]);           // Col AJ
+  if (!fechaAlta) return;
   const fechaAltaStr = Utilities.formatDate(fechaAlta, tz, "dd/MM/yyyy");
 
-  const fechaReintegro = new Date(fechaAlta);
+  const fechaReintegro = new Date(fechaAlta.getFullYear(), fechaAlta.getMonth(), fechaAlta.getDate());
   fechaReintegro.setDate(fechaReintegro.getDate() + 1);
   const fechaReintegroStr = Utilities.formatDate(fechaReintegro, tz, "dd/MM/yyyy");
 
@@ -344,7 +538,7 @@ function procesarEstado(sheet, row, data) {
 function actualizarSiniestrosContinuos() {
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   const sheet = ss.getSheetByName(NOMBRE_HOJA);
-  
+
   if (!sheet) {
     const msg = `Error: No se encontró la hoja '${NOMBRE_HOJA}'.`;
     try { if (SpreadsheetApp.getActiveSpreadsheet()) SpreadsheetApp.getUi().alert(msg); } catch (e) {}
@@ -375,39 +569,35 @@ function actualizarSiniestrosContinuos() {
     const cuil = String(data[i][4] || '').replace(/\D/g, ''); // Col E (CUIL)
     const estadoActual = String(data[i][36] || '').trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-    // Omitir si ya está cerrado o duplicado
     if (!cuil || estadoActual === 'ALTA' || estadoActual === 'RECHAZO' || estadoActual === 'DUPLICADO') {
       continue;
     }
 
-    // Filtrar solo casos en CONTINUA o filas nuevas sin estado
     if (estadoActual.includes('CONTINUA') || estadoActual === 'PENDIENTE' || estadoActual === '') {
       const resultado = consultarSiniestroPorCUIL(cuil, cookies);
       if (resultado) {
-        // AJ (36): Fecha resolución
         if (resultado.fechaResolucion) {
           sheet.getRange(i + 1, 36).setValue(resultado.fechaResolucion);
         } else {
           sheet.getRange(i + 1, 36).setValue("NO");
         }
 
-        // AK (37): Estado normalizado
         sheet.getRange(i + 1, 37).setValue(resultado.estadoNormalizado);
-
-        // AL (38): Novedades detalladas
         sheet.getRange(i + 1, 38).setValue(resultado.novedadesDetalladas);
 
-        // Si se determinó Alta o Rechazo, disparar avisos y tarjeta reloj
         if (resultado.estadoNormalizado === 'ALTA' || resultado.estadoNormalizado === 'RECHAZO') {
-          const rowData = sheet.getRange(i + 1, 1, 1, 42).getValues()[0];
-          const legajo = rowData[2];       // Col C
-          const fechaInicio = rowData[0];  // Col A
-          const tz = ss.getSpreadsheetTimeZone();
-          const fStr = Utilities.formatDate(new Date(resultado.fechaResolucion), tz, "dd/MM/yyyy");
-          const etiqueta = resultado.estadoNormalizado === 'ALTA' ? "97 ART hasta " : "Rechazo ART hasta ";
+          const fRes = parsearFechaAR(resultado.fechaResolucion);
+          if (fRes) {
+            const rowData = sheet.getRange(i + 1, 1, 1, 42).getValues()[0];
+            const legajo = rowData[2];       // Col C
+            const fechaInicio = rowData[0];  // Col A
+            const tz = ss.getSpreadsheetTimeZone();
+            const fStr = Utilities.formatDate(fRes, tz, "dd/MM/yyyy");
+            const etiqueta = resultado.estadoNormalizado === 'ALTA' ? "97 ART hasta " : "Rechazo ART hasta ";
 
-          marcarTarjetaReloj(sheet, legajo, fechaInicio, resultado.fechaResolucion, etiqueta + fStr, i + 1);
-          procesarEstado(sheet, i + 1, rowData);
+            marcarTarjetaReloj(sheet, legajo, fechaInicio, fRes, etiqueta + fStr, i + 1);
+            procesarEstado(sheet, i + 1, rowData);
+          }
         }
 
         procesados++;
