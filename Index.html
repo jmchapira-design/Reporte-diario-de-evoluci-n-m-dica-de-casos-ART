@@ -82,11 +82,13 @@
     th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
     th { background: #f8fafc; color: var(--primary); font-weight: 700; white-space: nowrap; }
     tr.row-alert { background: #fef2f2; }
+    tr.row-suspend { background: #fff7ed; }
     tr:hover { background: #f8fafc; }
 
     .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
     .b-CONTINUA, .b-OK { background: var(--info-bg); color: var(--info-ink); }
     .b-PENDIENTE { background: var(--warn-bg); color: var(--warn-ink); }
+    .b-SUSPEND { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; margin-top: 4px; }
     .b-ALTA { background: var(--ok-bg); color: var(--ok-ink); }
     .b-RECHAZO, .b-NO_DENUNCIADO, .b-CERRADO_EN_PLANILLA { background: var(--danger-bg); color: var(--danger-ink); }
     .b-DUPLICADO { background: #e2e8f0; color: #475569; }
@@ -144,6 +146,9 @@
       <div class="kpi" data-filter="CONTINUA" onclick="setFiltro('CONTINUA', this)">
         <div class="lbl">En seguimiento (CONTINUA)</div><div class="val" id="kContinua">-</div>
       </div>
+      <div class="kpi" data-filter="SUSPENDIDOS" onclick="setFiltro('SUSPENDIDOS', this)">
+        <div class="lbl">Suspend. Plazos</div><div class="val" id="kSuspendidos" style="color:#9a3412;">-</div>
+      </div>
       <div class="kpi" data-filter="PENDIENTE" onclick="setFiltro('PENDIENTE', this)">
         <div class="lbl">Pendientes</div><div class="val" id="kPendiente">-</div>
       </div>
@@ -163,6 +168,7 @@
       <div class="pills">
         <button class="pill active" data-filter="ACTIVOS" onclick="setFiltro('ACTIVOS', this)">Activos</button>
         <button class="pill" data-filter="CONTINUA" onclick="setFiltro('CONTINUA', this)">CONTINUA</button>
+        <button class="pill" data-filter="SUSPENDIDOS" onclick="setFiltro('SUSPENDIDOS', this)">Suspend. Plazos</button>
         <button class="pill" data-filter="PENDIENTE" onclick="setFiltro('PENDIENTE', this)">PENDIENTE</button>
         <button class="pill" data-filter="ALTA" onclick="setFiltro('ALTA', this)">ALTA</button>
         <button class="pill" data-filter="RECHAZO" onclick="setFiltro('RECHAZO', this)">RECHAZO</button>
@@ -309,6 +315,7 @@
       }
       document.getElementById("kActivos").textContent = (r.continua || 0) + (r.pendiente || 0);
       document.getElementById("kContinua").textContent = r.continua || 0;
+      document.getElementById("kSuspendidos").textContent = r.suspendidos || 0;
       document.getElementById("kPendiente").textContent = r.pendiente || 0;
       document.getElementById("kVencidos").textContent = r.vencidos || 0;
       document.getElementById("kAlta").textContent = r.alta || 0;
@@ -333,10 +340,11 @@
       const q = document.getElementById("txtBuscar").value.trim().toLowerCase();
       const filtrados = (DATA.casos || []).filter(c => {
         if (FILTRO === "ACTIVOS" && c.estado !== "CONTINUA" && c.estado !== "PENDIENTE") return false;
+        if (FILTRO === "SUSPENDIDOS" && !c.suspendidoPlazos) return false;
         if (FILTRO === "VENCIDOS" && !c.alertaVencimiento) return false;
         if (["CONTINUA", "PENDIENTE", "ALTA", "RECHAZO"].includes(FILTRO) && c.estado !== FILTRO) return false;
         if (!q) return true;
-        return [c.nombre, c.cuil, c.legajo, c.area, c.diagnostico, c.prestador]
+        return [c.nombre, c.cuil, c.legajo, c.area, c.diagnostico, c.prestador, c.estadoProvincia]
           .some(v => String(v || "").toLowerCase().includes(q));
       });
 
@@ -347,7 +355,7 @@
       }
 
       tbody.innerHTML = filtrados.map(c => `
-        <tr class="${c.alertaVencimiento ? 'row-alert' : ''}">
+        <tr class="${c.alertaVencimiento ? 'row-alert' : (c.suspendidoPlazos ? 'row-suspend' : '')}">
           <td>${c.fila}</td>
           <td>
             <b>${esc(c.nombre)}</b>
@@ -362,7 +370,10 @@
             ${c.alertaVencimiento ? `<span class="alert-txt">${esc(c.alertaVencimiento)}</span>` : ""}
           </td>
           <td>${esc(c.fechaResolucion)}</td>
-          <td><span class="badge b-${esc(c.estado)}">${esc(c.estado)}</span></td>
+          <td>
+            <span class="badge b-${esc(c.estado)}">${esc(c.estado)}</span>
+            ${c.suspendidoPlazos ? '<br><span class="badge b-SUSPEND">Suspend. Plazos</span>' : ''}
+          </td>
           <td><button class="btn btn-ghost" style="padding:5px 9px;font-size:12px;" onclick="verDetalle(${c.fila})">Ver</button></td>
         </tr>
       `).join("");
@@ -375,7 +386,8 @@
       document.getElementById("mSub").textContent = `CUIL: ${c.cuil} · Legajo: ${c.legajo || "-"} · Área: ${c.area} · Email: ${c.email || "-"}`;
 
       const pares = [
-        ["Estado", c.estado],
+        ["Estado", c.estado + (c.suspendidoPlazos ? " (Suspend. Plazos)" : "")],
+        ["Estado Provincia ART", c.estadoProvincia || "-"],
         ["Fecha Denuncia", c.fechaDenuncia || "-"],
         ["Resolución (AJ)", c.fechaResolucion || "-"],
         ["Prestador", c.prestador || "-"]
