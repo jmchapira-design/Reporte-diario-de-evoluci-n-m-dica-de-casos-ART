@@ -60,6 +60,7 @@ function apiObtenerTableroART() {
     alta: 0,
     rechazo: 0,
     duplicado: 0,
+    suspendidos: 0,
     vencidos: 0
   };
   const casos = [];
@@ -76,6 +77,9 @@ function apiObtenerTableroART() {
     const alTexto = String(row[cols.detalles] || "").trim();
     const alMapa = parsearDetallesProvincia(alTexto);
     const probableAlta = limpiarNotaProbableAlta(alMapa["Fecha Probable de Alta"]);
+    const estadoProvincia = String(alMapa["Estado"] || "").trim();
+    const suspendidoPlazos = (ak === "CONTINUA" || ak === "PENDIENTE")
+      && /SUSPEND/i.test(estadoProvincia + " " + alTexto);
     const alertaVencimiento = (ak === "CONTINUA" || ak === "PENDIENTE")
       ? evaluarVencimiento(probableAlta, hoy)
       : "";
@@ -87,6 +91,7 @@ function apiObtenerTableroART() {
     else if (ak === "RECHAZO") resumen.rechazo++;
     else if (ak === "DUPLICADO") resumen.duplicado++;
 
+    if (suspendidoPlazos) resumen.suspendidos++;
     if (alertaVencimiento) resumen.vencidos++;
 
     casos.push({
@@ -98,6 +103,8 @@ function apiObtenerTableroART() {
       email: String(row[cols.email] || "").trim(),
       area: obtenerAreaReal(row, cols) || "-",
       estado: ak,
+      estadoProvincia: estadoProvincia || "-",
+      suspendidoPlazos: suspendidoPlazos,
       fechaResolucion: aj || "-",
       diagnostico: alMapa["Diagnóstico"] || "-",
       prestador: alMapa["Prestador"] || "-",
